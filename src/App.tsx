@@ -383,19 +383,21 @@ export default function App() {
   );
   const [showNeuralNetworkModal, setShowNeuralNetworkModal] =
     useState<boolean>(false);
+  const [isNeuralModalMinimized, setIsNeuralModalMinimized] =
+    useState<boolean>(false);
   const [neuralModalTargetDeviceId, setNeuralModalTargetDeviceId] = useState<
     string | null
   >(null);
   const [causalDisplayMode, setCausalDisplayMode] =
     useState<CausalNetworkDisplayMode>(() => {
-      if (typeof window === 'undefined') return 'in-space';
+      if (typeof window === 'undefined') return 'network-canvas';
       try {
         const saved = window.localStorage.getItem('openlab_causal_display_mode_v1');
         if (saved === 'network-canvas' || saved === 'in-space') return saved;
       } catch {
         // Ignore storage read errors
       }
-      return 'in-space';
+      return 'network-canvas';
     });
   const [isSpatialCausalOpen, setIsSpatialCausalOpen] = useState<boolean>(false);
   const [causalFocusNodeId, setCausalFocusNodeId] = useState<string | null>(null);
@@ -414,6 +416,7 @@ export default function App() {
         setNeuralModalTargetDeviceId(null);
       }
       setIsSpatialCausalOpen(false);
+      setIsNeuralModalMinimized(false);
       setShowNeuralNetworkModal(true);
     };
     const handleSyncGuideToggle = (e?: Event) => {
@@ -9333,8 +9336,10 @@ export default function App() {
       if (effectiveMode === 'network-canvas') {
         setNeuralModalTargetDeviceId(focusId);
         setIsSpatialCausalOpen(false);
+        setIsNeuralModalMinimized(false);
         setShowNeuralNetworkModal(true);
       } else {
+        setIsNeuralModalMinimized(false);
         setShowNeuralNetworkModal(false);
         setIsSpatialCausalOpen(true);
       }
@@ -9394,8 +9399,10 @@ export default function App() {
       if (mode === 'network-canvas') {
         setIsSpatialCausalOpen(false);
         setNeuralModalTargetDeviceId(causalFocusNodeId);
+        setIsNeuralModalMinimized(false);
         setShowNeuralNetworkModal(true);
       } else {
+        setIsNeuralModalMinimized(false);
         setShowNeuralNetworkModal(false);
         if (userRole === 'student' && studentScreen !== 'lab-room') {
           setStudentScreen('lab-room');
@@ -11164,11 +11171,14 @@ export default function App() {
         <Suspense fallback={null}>
           <NeuralDeviceNetworkModal
             isOpen={showNeuralNetworkModal}
+            isMinimized={isNeuralModalMinimized}
             initialDeviceId={neuralModalTargetDeviceId ?? causalFocusNodeId}
             trailNodeIds={causalTrailNodeIds}
             catalogEquipmentCount={liveEquipmentCount}
             catalogSpecimenCount={liveSpecimenCount}
+            onMinimize={() => setIsNeuralModalMinimized(true)}
             onClose={() => {
+              setIsNeuralModalMinimized(false);
               setShowNeuralNetworkModal(false);
               setNeuralModalTargetDeviceId(null);
             }}
@@ -11207,6 +11217,41 @@ export default function App() {
             activeSceneDeviceIds={scene.instances.map((i) => i.assetId)}
           />
         </Suspense>
+      )}
+
+      {/* Nút khôi phục gọn ở góc màn hình khi thu nhỏ Sơ đồ Mạng Nơ-ron (không chặn bàn 3D) */}
+      {showNeuralNetworkModal && isNeuralModalMinimized && (
+        <div className="fixed bottom-4 right-4 z-50 flex items-center gap-1.5 p-1.5 rounded-xl bg-[#091224]/95 border border-sky-400/60 shadow-2xl text-xs text-slate-100">
+          <button
+            type="button"
+            onClick={() => setIsNeuralModalMinimized(false)}
+            className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-sky-600/25 hover:bg-sky-600/45 text-sky-100 font-semibold whitespace-nowrap cursor-pointer transition-colors"
+            title="Mở lại Sơ đồ Mạng Nơ-ron đúng trạng thái đang xem"
+          >
+            <span>🧠</span>
+            <span className="max-w-[200px] truncate">
+              {(() => {
+                const focusId = neuralModalTargetDeviceId ?? causalFocusNodeId;
+                const node = focusId ? resolveNeuralNode(focusId) : null;
+                return node
+                  ? `Mạng Nơ-ron · ${node.nameStudent}`
+                  : 'Mở lại Mạng Nơ-ron';
+              })()}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setIsNeuralModalMinimized(false);
+              setShowNeuralNetworkModal(false);
+              setNeuralModalTargetDeviceId(null);
+            }}
+            className="w-7 h-7 rounded-lg hover:bg-rose-600/70 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer transition-colors"
+            title="Đóng hẳn Sơ đồ Mạng Nơ-ron"
+          >
+            ✕
+          </button>
+        </div>
       )}
     </div>
   );

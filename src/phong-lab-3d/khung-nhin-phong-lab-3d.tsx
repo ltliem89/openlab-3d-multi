@@ -5179,7 +5179,7 @@ export const LabViewport3D = React.memo<LabViewport3DProps>(({
   isNeuralGuideEnabled,
   causalFocusNodeId = null,
   causalTrailNodeIds = [],
-  causalDisplayMode = 'in-space',
+  causalDisplayMode = 'network-canvas',
   isSpatialCausalOpen = false,
   onOpenCausalNetworkFromDevice,
   onTraverseCausalNode,
@@ -5812,8 +5812,9 @@ export const LabViewport3D = React.memo<LabViewport3DProps>(({
     };
   }, [isQaPanelOpen]);
 
-  // Hệ 2 trục Chuột phải (Right-Click Dual-Axis Gizmo: Trục đứng xanh lá nâng cao & Vành xoay tròn vàng cam) + Trọng lực rơi tự do
+  // Hệ tay cầm 3D Tinkercad đa trục (Vòng xoay ngang 360° + Vòng nghiêng bình 360° + Mũi tên nâng đỉnh + Trục độ cao) + Trọng lực rơi tự do
   const dualAxisGizmoRef = useRef<THREE.Group | null>(null);
+  const neuralPlacementTargetRef = useRef<THREE.Group | null>(null);
   const [dualAxisGizmoInstanceId, setDualAxisGizmoInstanceId] = useState<
     string | null
   >(null);
@@ -13584,36 +13585,63 @@ export const LabViewport3D = React.memo<LabViewport3DProps>(({
     scene.add(pouringStreamGroup);
     pouringStreamRef.current = pouringStreamGroup;
 
-    // Right-Click Dual-Axis 3D Gizmo (Vertical Lift Axis + Horizontal Rotation Ring chuẩn openlan3dmixxx.vercel.app)
+    // Tay cầm 3D Tinkercad đa trục dùng chung duy nhất (1 Group cho toàn cảnh — Zero-GC, tối ưu RAM):
+    // 1. Mũi tên nâng/hạ độ cao (đặt PHÍA TRÊN đỉnh thật của thiết bị) + Trục đo độ cao xuống mặt bàn
+    // 2. Vòng xoay ngang 360° sát mặt bàn (co giãn theo bề rộng thiết bị)
+    // 3. Vòng nghiêng đứng 360° (dành riêng cho bình/ống chứa chất lỏng để nghiêng rót chính xác)
     const dualAxisGizmo = new THREE.Group();
     dualAxisGizmo.name = 'right_click_dual_axis_gizmo';
     dualAxisGizmo.visible = false;
 
+    const altitudeStem = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0022, 0.0022, 1, 8),
+      new THREE.MeshBasicMaterial({
+        color: 0x34d399,
+        depthTest: false,
+        transparent: true,
+        opacity: 0.72,
+      }),
+    );
+    altitudeStem.name = 'gizmo_altitude_stem';
+    altitudeStem.visible = false;
+    altitudeStem.renderOrder = 996;
+    dualAxisGizmo.add(altitudeStem);
+
     const verticalAxisGroup = new THREE.Group();
     verticalAxisGroup.name = 'gizmo_vertical_axis';
     const vShaft = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.0055, 0.0055, 0.25, 16),
+      new THREE.CylinderGeometry(0.0045, 0.0045, 0.068, 12),
       new THREE.MeshBasicMaterial({ color: 0x22c55e, depthTest: false, transparent: true, opacity: 0.95 }),
     );
-    vShaft.position.y = 0.145;
+    vShaft.position.y = 0.036;
     vShaft.renderOrder = 999;
     vShaft.userData = { gizmoPart: 'vertical' };
     verticalAxisGroup.add(vShaft);
 
     const vCone = new THREE.Mesh(
-      new THREE.ConeGeometry(0.017, 0.044, 20),
+      new THREE.ConeGeometry(0.016, 0.036, 16),
       new THREE.MeshBasicMaterial({ color: 0x4ade80, depthTest: false, transparent: true, opacity: 0.98 }),
     );
-    vCone.position.y = 0.285;
+    vCone.position.y = 0.082;
     vCone.renderOrder = 999;
     vCone.userData = { gizmoPart: 'vertical' };
     verticalAxisGroup.add(vCone);
 
+    const vConeDown = new THREE.Mesh(
+      new THREE.ConeGeometry(0.012, 0.024, 14),
+      new THREE.MeshBasicMaterial({ color: 0x22c55e, depthTest: false, transparent: true, opacity: 0.9 }),
+    );
+    vConeDown.rotation.x = Math.PI;
+    vConeDown.position.y = -0.004;
+    vConeDown.renderOrder = 999;
+    vConeDown.userData = { gizmoPart: 'vertical' };
+    verticalAxisGroup.add(vConeDown);
+
     const vHit = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.044, 0.044, 0.33, 12),
+      new THREE.CylinderGeometry(0.038, 0.038, 0.135, 10),
       new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.01, depthWrite: false, depthTest: false }),
     );
-    vHit.position.y = 0.16;
+    vHit.position.y = 0.042;
     vHit.userData = { gizmoPart: 'vertical' };
     verticalAxisGroup.add(vHit);
     dualAxisGizmo.add(verticalAxisGroup);
@@ -13621,11 +13649,11 @@ export const LabViewport3D = React.memo<LabViewport3DProps>(({
     const rotateRingGroup = new THREE.Group();
     rotateRingGroup.name = 'gizmo_rotation_ring';
     const rTorus = new THREE.Mesh(
-      new THREE.TorusGeometry(0.118, 0.005, 12, 32),
+      new THREE.TorusGeometry(0.092, 0.0038, 10, 32),
       new THREE.MeshBasicMaterial({ color: 0xf59e0b, depthTest: false, transparent: true, opacity: 0.92 }),
     );
     rTorus.rotation.x = Math.PI / 2;
-    rTorus.position.y = 0.025;
+    rTorus.position.y = 0.008;
     rTorus.renderOrder = 998;
     rTorus.userData = { gizmoPart: 'rotate' };
     rotateRingGroup.add(rTorus);
@@ -13633,27 +13661,129 @@ export const LabViewport3D = React.memo<LabViewport3DProps>(({
     for (let k = 0; k < 4; k++) {
       const ang = (k * Math.PI) / 2;
       const rKnob = new THREE.Mesh(
-        new THREE.SphereGeometry(0.011, 14, 14),
+        new THREE.SphereGeometry(0.0095, 12, 12),
         new THREE.MeshBasicMaterial({ color: 0xfbbf24, depthTest: false }),
       );
-      rKnob.position.set(Math.cos(ang) * 0.118, 0.025, Math.sin(ang) * 0.118);
+      rKnob.position.set(Math.cos(ang) * 0.092, 0.008, Math.sin(ang) * 0.092);
       rKnob.renderOrder = 999;
       rKnob.userData = { gizmoPart: 'rotate' };
       rotateRingGroup.add(rKnob);
     }
 
     const rHit = new THREE.Mesh(
-      new THREE.TorusGeometry(0.118, 0.036, 8, 24),
+      new THREE.TorusGeometry(0.092, 0.03, 8, 24),
       new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.01, depthWrite: false, depthTest: false }),
     );
     rHit.rotation.x = Math.PI / 2;
-    rHit.position.y = 0.025;
+    rHit.position.y = 0.008;
     rHit.userData = { gizmoPart: 'rotate' };
     rotateRingGroup.add(rHit);
-
     dualAxisGizmo.add(rotateRingGroup);
+
+    const tiltRingGroup = new THREE.Group();
+    tiltRingGroup.name = 'gizmo_tilt_ring';
+    tiltRingGroup.visible = false;
+    const tTorus = new THREE.Mesh(
+      new THREE.TorusGeometry(0.095, 0.0036, 10, 32),
+      new THREE.MeshBasicMaterial({ color: 0x38bdf8, depthTest: false, transparent: true, opacity: 0.9 }),
+    );
+    tTorus.renderOrder = 998;
+    tTorus.userData = { gizmoPart: 'tilt' };
+    tiltRingGroup.add(tTorus);
+
+    for (const ang of [Math.PI * 0.25, Math.PI * 0.75]) {
+      const tKnob = new THREE.Mesh(
+        new THREE.SphereGeometry(0.009, 12, 12),
+        new THREE.MeshBasicMaterial({ color: 0x7dd3fc, depthTest: false }),
+      );
+      tKnob.position.set(Math.cos(ang) * 0.095, Math.sin(ang) * 0.095, 0);
+      tKnob.renderOrder = 999;
+      tKnob.userData = { gizmoPart: 'tilt' };
+      tiltRingGroup.add(tKnob);
+    }
+
+    const tHit = new THREE.Mesh(
+      new THREE.TorusGeometry(0.095, 0.028, 8, 24),
+      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.01, depthWrite: false, depthTest: false }),
+    );
+    tHit.userData = { gizmoPart: 'tilt' };
+    tiltRingGroup.add(tHit);
+    dualAxisGizmo.add(tiltRingGroup);
+
     scene.add(dualAxisGizmo);
     dualAxisGizmoRef.current = dualAxisGizmo;
+
+    // Vòng Tâm Ngắm Nơ-ron 3D & Khung bóng kích thước thật (khi kéo thiết bị xuyên nền từ Mạng Nơ-ron)
+    const neuralPlacementTarget = new THREE.Group();
+    neuralPlacementTarget.name = 'neural_placement_target_group';
+    neuralPlacementTarget.visible = false;
+
+    const targetOuterRingGeo = new THREE.RingGeometry(0.068, 0.084, 32);
+    targetOuterRingGeo.rotateX(-Math.PI / 2);
+    const targetOuterRing = new THREE.Mesh(
+      targetOuterRingGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.92,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    targetOuterRing.name = 'neural_target_outer_ring';
+    targetOuterRing.renderOrder = 20;
+    neuralPlacementTarget.add(targetOuterRing);
+
+    const targetInnerRingGeo = new THREE.RingGeometry(0.024, 0.036, 24);
+    targetInnerRingGeo.rotateX(-Math.PI / 2);
+    const targetInnerRing = new THREE.Mesh(
+      targetInnerRingGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0xa855f7,
+        transparent: true,
+        opacity: 0.92,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    targetInnerRing.name = 'neural_target_inner_ring';
+    targetInnerRing.position.y = 0.002;
+    targetInnerRing.renderOrder = 21;
+    neuralPlacementTarget.add(targetInnerRing);
+
+    const targetBeacon = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.003, 0.012, 0.24, 12, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.38,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    targetBeacon.name = 'neural_target_beacon';
+    targetBeacon.position.y = 0.12;
+    targetBeacon.renderOrder = 19;
+    neuralPlacementTarget.add(targetBeacon);
+
+    const ghostEdgesGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1));
+    const ghostWireframe = new THREE.LineSegments(
+      ghostEdgesGeo,
+      new THREE.LineBasicMaterial({
+        color: 0x7dd3fc,
+        transparent: true,
+        opacity: 0.85,
+        depthWrite: false,
+      }),
+    );
+    ghostWireframe.name = 'neural_target_bbox_ghost';
+    ghostWireframe.scale.set(0.1, 0.14, 0.1);
+    ghostWireframe.position.y = 0.07;
+    ghostWireframe.renderOrder = 22;
+    neuralPlacementTarget.add(ghostWireframe);
+
+    scene.add(neuralPlacementTarget);
+    neuralPlacementTargetRef.current = neuralPlacementTarget;
 
     // OrbitControls — Không gian phòng rộng rãi (14.0 × 10.0 × 4.2 m), thu phóng thoải mái hơn
     // Tắt enableZoom mặc định trên OrbitControls để sự kiện lăn chuột (handleCanvasWheel)
@@ -15332,14 +15462,121 @@ export const LabViewport3D = React.memo<LabViewport3DProps>(({
           });
 
           if (dualAxisGizmoRef.current) {
-            const gId = dualAxisGizmoIdRef.current;
+            const gizmoGrp = dualAxisGizmoRef.current;
+            const gId = dualAxisGizmoIdRef.current ?? selectedInstanceIdRef.current;
             const gObj = gId ? instanceObjectsRef.current.get(gId) : null;
-            if (gObj && gObj.visible && viewModeRef.current === 'lab-scene') {
-              dualAxisGizmoRef.current.visible = true;
-              dualAxisGizmoRef.current.position.copy(gObj.position);
+            const gInst = gId
+              ? instancesRef.current.find((i) => i.instanceId === gId)
+              : undefined;
+            const gAsset = gInst
+              ? assetsMapRef.current.get(gInst.assetId)
+              : undefined;
+            if (
+              gObj &&
+              gObj.visible &&
+              gInst &&
+              gAsset &&
+              gInst.visible &&
+              !gInst.locked &&
+              gInst.instanceState.attachmentSlot !== 'shelf' &&
+              viewModeRef.current === 'lab-scene' &&
+              !activePourAnimRef.current
+            ) {
+              gizmoGrp.visible = true;
+              gizmoGrp.position.copy(gObj.position);
+              const bboxH = gAsset.geometry.boundingBoxM.height ?? 0.14;
+              const bboxW = Math.max(
+                gAsset.geometry.boundingBoxM.width ?? 0.08,
+                gAsset.geometry.boundingBoxM.depth ?? 0.08,
+              );
+              if (
+                gObj.userData.cachedTopLocalY === undefined &&
+                Math.abs(gObj.rotation.z) < 0.03 &&
+                Math.abs(gObj.rotation.x) < 0.03
+              ) {
+                const tmpBox = new THREE.Box3().setFromObject(gObj);
+                if (!tmpBox.isEmpty()) {
+                  gObj.userData.cachedTopLocalY = Math.max(
+                    bboxH,
+                    tmpBox.max.y - gObj.position.y,
+                  );
+                }
+              }
+              const actualTopY = Math.max(
+                bboxH,
+                (gObj.userData.cachedTopLocalY as number | undefined) ?? bboxH,
+              );
+              const currentLocalY = Math.max(0, gObj.position.y - BENCH_SURFACE_Y);
+              const altStem = gizmoGrp.getObjectByName('gizmo_altitude_stem');
+              if (altStem) {
+                if (currentLocalY > 0.005) {
+                  altStem.visible = true;
+                  altStem.scale.set(1, currentLocalY, 1);
+                  altStem.position.set(0, -currentLocalY * 0.5, 0);
+                } else {
+                  altStem.visible = false;
+                }
+              }
+              const arch = gAsset.geometry.proceduralArchetype;
+              const isLiquidVessel =
+                arch === 'graduated-cylinder' ||
+                arch === 'beaker-250' ||
+                arch === 'overflow-can' ||
+                arch === 'erlenmeyer-flask' ||
+                arch === 'porcelain-dish' ||
+                arch === 'distillation-flask' ||
+                typeof gInst.instanceState.liquidLevelMl === 'number';
+              const ringScale = THREE.MathUtils.clamp((bboxW * 0.98) / 0.082, 0.9, 1.6);
+              const isSlidingBench = ds.isDragging && ds.instanceId === gId;
+
+              const rotRing = gizmoGrp.getObjectByName('gizmo_rotation_ring');
+              if (rotRing) {
+                rotRing.visible = !isSlidingBench;
+                rotRing.scale.set(ringScale, 1, ringScale);
+                rotRing.rotation.y = gObj.rotation.y;
+              }
+              const tiltRing = gizmoGrp.getObjectByName('gizmo_tilt_ring');
+              const tiltCenterY = actualTopY * 0.52;
+              const tiltOuterRadius = 0.095 * 1.06 * ringScale;
+              if (tiltRing) {
+                tiltRing.visible = isLiquidVessel && !isSlidingBench;
+                tiltRing.position.set(0, tiltCenterY, 0);
+                tiltRing.scale.set(ringScale, ringScale, ringScale);
+                tiltRing.rotation.z = gObj.rotation.z;
+              }
+              const vAxis = gizmoGrp.getObjectByName('gizmo_vertical_axis');
+              if (vAxis) {
+                const peakY =
+                  isLiquidVessel && !isSlidingBench
+                    ? Math.max(actualTopY, tiltCenterY + tiltOuterRadius)
+                    : actualTopY;
+                vAxis.position.set(0, peakY + 0.032, 0);
+              }
             } else {
-              dualAxisGizmoRef.current.visible = false;
+              gizmoGrp.visible = false;
             }
+          }
+
+          // Nhịp chuyển động Vòng Tâm Ngắm 3D khi kéo-thả thiết bị xuyên nền từ Mạng Nơ-ron (Zero-GC)
+          const neuralTarget = neuralPlacementTargetRef.current;
+          if (neuralTarget && neuralTarget.visible) {
+            const outerR = neuralTarget.getObjectByName('neural_target_outer_ring');
+            const innerR = neuralTarget.getObjectByName('neural_target_inner_ring');
+            const beaconM = neuralTarget.getObjectByName('neural_target_beacon') as
+              | THREE.Mesh
+              | undefined;
+            const pulse = 1 + 0.08 * Math.sin(now * 0.008);
+            if (outerR) {
+              outerR.rotation.y += dt * 1.6;
+              outerR.scale.set(pulse, 1, pulse);
+            }
+            if (innerR) {
+              innerR.rotation.y -= dt * 2.2;
+            }
+            if (beaconM && beaconM.material instanceof THREE.MeshBasicMaterial) {
+              beaconM.material.opacity = 0.28 + 0.16 * Math.sin(now * 0.01);
+            }
+            needsMoreFrames = true;
           }
 
           // Smoothly settle any non-dragged objects toward their World Space transform (worldY = BENCH_SURFACE_Y + localY)
@@ -15458,7 +15695,9 @@ export const LabViewport3D = React.memo<LabViewport3DProps>(({
             if (activeTransformObj === obj) continue;
             const phys = gravityPhysicsRef.current.get(inst.instanceId);
             if (phys?.falling) continue;
-            const isGizmoActiveOnThis = dualAxisGizmoIdRef.current === inst.instanceId;
+            const isGizmoActiveOnThis =
+              dualAxisGizmoIdRef.current === inst.instanceId ||
+              activeGizmoDrag?.instanceId === inst.instanceId;
             const groundOffsetY =
               typeof obj.userData.__deskGroundOffsetY === 'number' &&
               !inst.instanceState.attachedToInstanceId &&
@@ -20806,12 +21045,13 @@ export const LabViewport3D = React.memo<LabViewport3DProps>(({
       startClientY: number;
     } | null = null;
     let activeGizmoDrag: {
-      mode: 'vertical' | 'rotate';
+      mode: 'vertical' | 'rotate' | 'tilt';
       instanceId: string;
       startClientX: number;
       startClientY: number;
       startWorldY: number;
       startRotY: number;
+      startRotZ: number;
     } | null = null;
     let activeRheostatDrag: {
       instanceId: string;
@@ -21891,36 +22131,51 @@ export const LabViewport3D = React.memo<LabViewport3DProps>(({
 
       raycaster.setFromCamera(mouseNdc, camera);
 
-      // 0. Kiểm tra kéo Trục Đứng (Xanh) hoặc Vành Xoay (Vàng) của Dual-Axis Gizmo chuột phải
+      // 0. Kiểm tra kéo Tay cầm 3D Tinkercad (Nâng độ cao / Xoay ngang 360° / Nghiêng bình 360°)
+      const activeGizmoTargetId =
+        dualAxisGizmoIdRef.current ?? selectedInstanceIdRef.current;
       if (
         dualAxisGizmoRef.current &&
         dualAxisGizmoRef.current.visible &&
-        dualAxisGizmoIdRef.current
+        activeGizmoTargetId
       ) {
-        const gizmoHits = raycaster.intersectObjects(
-          dualAxisGizmoRef.current.children,
-          true,
-        );
+        const isGizmoNodeVisible = (obj: THREE.Object3D): boolean => {
+          let cur: THREE.Object3D | null = obj;
+          while (cur && cur !== dualAxisGizmoRef.current) {
+            if (!cur.visible) return false;
+            cur = cur.parent;
+          }
+          return true;
+        };
+        const gizmoHits = raycaster
+          .intersectObjects(dualAxisGizmoRef.current.children, true)
+          .filter(
+            (h) =>
+              Boolean(h.object.userData?.gizmoPart) &&
+              isGizmoNodeVisible(h.object),
+          );
         if (gizmoHits.length > 0) {
           const gizmoPart = gizmoHits[0].object.userData?.gizmoPart as
             | 'vertical'
             | 'rotate'
+            | 'tilt'
             | undefined;
-          const gObj = instanceObjectsRef.current.get(dualAxisGizmoIdRef.current);
+          const gObj = instanceObjectsRef.current.get(activeGizmoTargetId);
           if (gizmoPart && gObj) {
             orbit.enabled = false;
-            const phys = gravityPhysicsRef.current.get(dualAxisGizmoIdRef.current);
+            const phys = gravityPhysicsRef.current.get(activeGizmoTargetId);
             if (phys) {
               phys.falling = false;
               phys.vy = 0;
             }
             activeGizmoDrag = {
               mode: gizmoPart,
-              instanceId: dualAxisGizmoIdRef.current,
+              instanceId: activeGizmoTargetId,
               startClientX: e.clientX,
               startClientY: e.clientY,
               startWorldY: gObj.position.y,
               startRotY: gObj.rotation.y,
+              startRotZ: gObj.rotation.z,
             };
             renderer.domElement.style.cursor = 'grabbing';
             labSoundEngine.play('grab-pickup', 0.7);
@@ -24873,7 +25128,7 @@ export const LabViewport3D = React.memo<LabViewport3DProps>(({
         return;
       }
 
-      // 0.1. Xử lý đang kéo Trục Đứng (Nâng lên cao) hoặc Vành Tròn (Xoay ngang) của Dual-Axis Gizmo
+      // 0.1. Xử lý đang kéo Tay cầm 3D Tinkercad (Nâng độ cao / Xoay ngang / Nghiêng bình)
       if (activeGizmoDrag) {
         const gObj = instanceObjectsRef.current.get(activeGizmoDrag.instanceId);
         if (gObj) {
@@ -24891,6 +25146,13 @@ export const LabViewport3D = React.memo<LabViewport3DProps>(({
           } else if (activeGizmoDrag.mode === 'rotate') {
             const dxPx = e.clientX - activeGizmoDrag.startClientX;
             gObj.rotation.y = activeGizmoDrag.startRotY + dxPx * 0.014;
+          } else if (activeGizmoDrag.mode === 'tilt') {
+            const dxPx = e.clientX - activeGizmoDrag.startClientX;
+            gObj.rotation.z = THREE.MathUtils.clamp(
+              activeGizmoDrag.startRotZ - dxPx * 0.014,
+              -Math.PI * 0.72,
+              Math.PI * 0.72,
+            );
           }
           syncCircuitObjectsDuringMove(activeGizmoDrag.instanceId);
           const gizmoNow = performance.now();
@@ -27292,9 +27554,19 @@ export const LabViewport3D = React.memo<LabViewport3DProps>(({
         );
         raycaster.setFromCamera(_hoverMouseNdc, camera);
 
-        // Hover trên gizmo 2 trục
+        // Hover trên tay cầm 3D Tinkercad (chỉ bắt các phần đang hiển thị)
         if (dualAxisGizmoRef.current && dualAxisGizmoRef.current.visible) {
-          const gHits = raycaster.intersectObjects(dualAxisGizmoRef.current.children, true);
+          const gHits = raycaster
+            .intersectObjects(dualAxisGizmoRef.current.children, true)
+            .filter((h) => {
+              if (!h.object.userData?.gizmoPart) return false;
+              let cur: THREE.Object3D | null = h.object;
+              while (cur && cur !== dualAxisGizmoRef.current) {
+                if (!cur.visible) return false;
+                cur = cur.parent;
+              }
+              return true;
+            });
           if (gHits.length > 0) {
             renderer.domElement.style.cursor = 'grab';
             return;
@@ -30143,7 +30415,7 @@ export const LabViewport3D = React.memo<LabViewport3DProps>(({
         return;
       }
 
-      // 0.1. Kết thúc kéo Trục Đứng hoặc Vành Xoay của Dual-Axis Gizmo
+      // 0.1. Kết thúc kéo Tay cầm 3D Tinkercad (Nâng độ cao / Xoay ngang / Nghiêng bình)
       if (activeGizmoDrag) {
         const finishedGizmo = activeGizmoDrag;
         activeGizmoDrag = null;
@@ -30153,16 +30425,39 @@ export const LabViewport3D = React.memo<LabViewport3DProps>(({
         const gInst = instancesRef.current.find(
           (i) => i.instanceId === finishedGizmo.instanceId,
         );
-        if (gObj && gInst && finishedGizmo.mode === 'rotate') {
-          onUpdateTransformRef.current(
-            finishedGizmo.instanceId,
-            gInst.transform.positionM,
-            [
-              gInst.transform.rotationRad[0],
-              Number(gObj.rotation.y.toFixed(3)),
-              gInst.transform.rotationRad[2],
-            ],
-          );
+        if (gObj && gInst) {
+          if (finishedGizmo.mode === 'rotate') {
+            onUpdateTransformRef.current(
+              finishedGizmo.instanceId,
+              gInst.transform.positionM,
+              [
+                gInst.transform.rotationRad[0],
+                Number(gObj.rotation.y.toFixed(3)),
+                gInst.transform.rotationRad[2],
+              ],
+            );
+          } else if (finishedGizmo.mode === 'tilt') {
+            onUpdateTransformRef.current(
+              finishedGizmo.instanceId,
+              gInst.transform.positionM,
+              [
+                gInst.transform.rotationRad[0],
+                gInst.transform.rotationRad[1],
+                Number(gObj.rotation.z.toFixed(3)),
+              ],
+            );
+          } else if (finishedGizmo.mode === 'vertical') {
+            const newLocalY = Math.max(0, Number((gObj.position.y - BENCH_SURFACE_Y).toFixed(3)));
+            onUpdateTransformRef.current(
+              finishedGizmo.instanceId,
+              [
+                gInst.transform.positionM[0],
+                newLocalY,
+                gInst.transform.positionM[2],
+              ],
+              gInst.transform.rotationRad,
+            );
+          }
         }
         updateProjectedOverlays();
         requestRender();
@@ -30243,6 +30538,7 @@ export const LabViewport3D = React.memo<LabViewport3DProps>(({
               onOpenCausalNetworkFromDeviceRef.current(
                 doubleTappedInst.assetId,
                 doubleTappedInst.instanceId,
+                'network-canvas',
               );
             } else {
               toggleMobileDualAxisGizmo(tappedGrab.instanceId);
@@ -30286,6 +30582,7 @@ export const LabViewport3D = React.memo<LabViewport3DProps>(({
               onOpenCausalNetworkFromDeviceRef.current(
                 dblInst.assetId,
                 dblInst.instanceId,
+                'network-canvas',
               );
               updateProjectedOverlays();
               requestRender();
@@ -32540,7 +32837,11 @@ export const LabViewport3D = React.memo<LabViewport3DProps>(({
           if (onOpenCausalNetworkFromDeviceRef.current) {
             lastCausalDblOpenTime = performance.now();
             setViewportContextMenu(null);
-            onOpenCausalNetworkFromDeviceRef.current(hitInst.assetId, hitInst.instanceId);
+            onOpenCausalNetworkFromDeviceRef.current(
+              hitInst.assetId,
+              hitInst.instanceId,
+              'network-canvas',
+            );
             requestRender();
             return;
           }
@@ -35077,40 +35378,30 @@ export const LabViewport3D = React.memo<LabViewport3DProps>(({
     neuralConnectionEngine.syncSceneSignals(instances, assetsMap);
   }, [instances, assetsMap]);
 
-  // Lắng nghe thả thiết bị trực tiếp từ Mạng Nơ-ron (chế độ nền trong suốt) xuống đúng tọa độ con trỏ trên bàn 3D
+  // Lắng nghe kéo-thả 3D xuyên nền từ Mạng Nơ-ron (Xem trước Vòng Tâm Ngắm + Thả đúng tọa độ kẹp biên bbox)
   useEffect(() => {
-    const handleNeuralDragDrop = (ev: Event) => {
-      const detail = (
-        ev as CustomEvent<{ assetId?: string; clientX?: number; clientY?: number }>
-      ).detail;
-      if (!detail?.assetId) return;
+    const previewNdc = new THREE.Vector2();
+    const previewRaycaster = new THREE.Raycaster();
+
+    const computeBenchPointForAsset = (
+      assetId: string,
+      clientX: number,
+      clientY: number,
+    ): [number, number] | null => {
       const camera = cameraRef.current;
       const renderer = rendererRef.current;
-      if (
-        !camera ||
-        !renderer ||
-        typeof detail.clientX !== 'number' ||
-        typeof detail.clientY !== 'number'
-      ) {
-        onDropAssetIntoScene(detail.assetId, [0, 0, 0.08]);
-        labSoundEngine.play('wood-place', 0.85);
-        return;
-      }
+      if (!camera || !renderer) return null;
       const rect = renderer.domElement.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) {
-        onDropAssetIntoScene(detail.assetId, [0, 0, 0.08]);
-        return;
-      }
-      const ndc = new THREE.Vector2(
-        ((detail.clientX - rect.left) / rect.width) * 2 - 1,
-        -((detail.clientY - rect.top) / rect.height) * 2 + 1,
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      previewNdc.set(
+        ((clientX - rect.left) / rect.width) * 2 - 1,
+        -((clientY - rect.top) / rect.height) * 2 + 1,
       );
-      const raycaster = new THREE.Raycaster();
-      raycaster.setFromCamera(ndc, camera);
+      previewRaycaster.setFromCamera(previewNdc, camera);
 
       let landingPoint: THREE.Vector3 | null = null;
       if (benchTopMeshRef.current) {
-        const hits = raycaster.intersectObject(benchTopMeshRef.current, false);
+        const hits = previewRaycaster.intersectObject(benchTopMeshRef.current, false);
         const valid = hits.find(
           (h) =>
             Number.isFinite(h.point.x) &&
@@ -35120,24 +35411,85 @@ export const LabViewport3D = React.memo<LabViewport3DProps>(({
         if (valid) landingPoint = _dropPoint.copy(valid.point);
       }
       if (!landingPoint) {
-        landingPoint = raycaster.ray.intersectPlane(_deskSpawnPlane, _dropPoint);
+        landingPoint = previewRaycaster.ray.intersectPlane(_deskSpawnPlane, _dropPoint);
       }
-      if (landingPoint && Number.isFinite(landingPoint.x) && Number.isFinite(landingPoint.z)) {
-        const clampedX = Number(
-          THREE.MathUtils.clamp(landingPoint.x, -BENCH_LIMIT_X, BENCH_LIMIT_X).toFixed(3),
-        );
-        const clampedZ = Number(
-          THREE.MathUtils.clamp(landingPoint.z, -BENCH_LIMIT_Z, BENCH_LIMIT_Z).toFixed(3),
-        );
-        onDropAssetIntoScene(detail.assetId, [clampedX, 0, clampedZ]);
+      if (!landingPoint || !Number.isFinite(landingPoint.x) || !Number.isFinite(landingPoint.z)) {
+        return null;
+      }
+      const asset = assetsMapRef.current.get(assetId);
+      const halfW = Math.min(0.24, (asset?.geometry.boundingBoxM.width ?? 0.08) * 0.5);
+      const halfD = Math.min(0.18, (asset?.geometry.boundingBoxM.depth ?? 0.08) * 0.5);
+      const limX = Math.max(0.2, BENCH_LIMIT_X - halfW);
+      const limZ = Math.max(0.14, BENCH_LIMIT_Z - halfD);
+      return [
+        Number(THREE.MathUtils.clamp(landingPoint.x, -limX, limX).toFixed(3)),
+        Number(THREE.MathUtils.clamp(landingPoint.z, -limZ, limZ).toFixed(3)),
+      ];
+    };
+
+    const handleNeuralDragPreview = (ev: Event) => {
+      const detail = (
+        ev as CustomEvent<{
+          assetId?: string;
+          clientX?: number;
+          clientY?: number;
+          isDragging?: boolean;
+        }>
+      ).detail;
+      const target = neuralPlacementTargetRef.current;
+      if (!target) return;
+      if (!detail || !detail.isDragging || !detail.assetId) {
+        if (target.visible) {
+          target.visible = false;
+          requestRenderRef.current();
+        }
+        return;
+      }
+      if (typeof detail.clientX !== 'number' || typeof detail.clientY !== 'number') {
+        return;
+      }
+      const pos = computeBenchPointForAsset(detail.assetId, detail.clientX, detail.clientY);
+      if (!pos) return;
+      target.position.set(pos[0], BENCH_SURFACE_Y + 0.004, pos[1]);
+      const ghost = target.getObjectByName('neural_target_bbox_ghost');
+      if (ghost) {
+        const asset = assetsMapRef.current.get(detail.assetId);
+        const bw = Math.max(0.05, asset?.geometry.boundingBoxM.width ?? 0.09);
+        const bh = Math.max(0.05, asset?.geometry.boundingBoxM.height ?? 0.14);
+        const bd = Math.max(0.05, asset?.geometry.boundingBoxM.depth ?? 0.09);
+        ghost.scale.set(bw, bh, bd);
+        ghost.position.y = bh * 0.5;
+      }
+      target.visible = true;
+      requestRenderRef.current();
+    };
+
+    const handleNeuralDragDrop = (ev: Event) => {
+      const detail = (
+        ev as CustomEvent<{ assetId?: string; clientX?: number; clientY?: number }>
+      ).detail;
+      if (neuralPlacementTargetRef.current) {
+        neuralPlacementTargetRef.current.visible = false;
+      }
+      if (!detail?.assetId) return;
+      if (typeof detail.clientX === 'number' && typeof detail.clientY === 'number') {
+        const pos = computeBenchPointForAsset(detail.assetId, detail.clientX, detail.clientY);
+        if (pos) {
+          onDropAssetIntoScene(detail.assetId, [pos[0], 0, pos[1]]);
+        } else {
+          onDropAssetIntoScene(detail.assetId, [0, 0, 0.08]);
+        }
       } else {
         onDropAssetIntoScene(detail.assetId, [0, 0, 0.08]);
       }
       labSoundEngine.play('wood-place', 0.85);
       requestRenderRef.current();
     };
+
+    window.addEventListener('openlab:neural-drag-preview', handleNeuralDragPreview);
     window.addEventListener('openlab:neural-drag-drop', handleNeuralDragDrop);
     return () => {
+      window.removeEventListener('openlab:neural-drag-preview', handleNeuralDragPreview);
       window.removeEventListener('openlab:neural-drag-drop', handleNeuralDragDrop);
     };
   }, [onDropAssetIntoScene]);
@@ -37878,6 +38230,7 @@ export const LabViewport3D = React.memo<LabViewport3DProps>(({
                           onOpenCausalNetworkFromDevice?.(
                             item.inst.assetId,
                             item.inst.instanceId,
+                            'network-canvas',
                           );
                         }}
                         title={`${item.title}${item.readoutBadge ? ` · ${item.readoutBadge}` : ''} (Nhấp để chọn · Nhấp đúp để mở Mạng Nơ-ron)`}

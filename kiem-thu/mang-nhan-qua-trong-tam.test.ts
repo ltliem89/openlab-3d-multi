@@ -239,9 +239,18 @@ console.log('=== 5. Tia liên kết 3D không gian & bước chuyển động h�
         'Có vòng hào quang chân thiết bị trọng tâm',
         beamGroup.children.some((c) => c.name === 'neural_focal_halo'),
       );
+      check(
+        'Có vòng halo định vị dưới chân thiết bị đích tương thích',
+        beamGroup.children.some((c) => c.name === 'neural_target_halo'),
+      );
+      check(
+        'Có lõi sáng trung tâm tăng độ rõ cho tia liên kết 3D',
+        beamGroup.children.some((c) => c.name === 'neural_synapse_core'),
+      );
 
-      const firstPhoton = beamGroup.children.find((c) => c.name === 'neural_photon_particle');
-      check('Có hạt photon chạy dọc tia liên kết 3D', Boolean(firstPhoton));
+      const photons = beamGroup.children.filter((c) => c.name === 'neural_photon_particle');
+      const firstPhoton = photons[0];
+      check('Có chuỗi 4 hạt photon chạy dọc tia liên kết 3D', photons.length >= 4);
 
       if (firstPhoton) {
         const beforeX = firstPhoton.position.x;

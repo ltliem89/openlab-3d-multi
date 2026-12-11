@@ -1,16 +1,24 @@
 /**
  * OPENLAB 3D — 3D SPATIAL CAUSAL SYNAPSE BEAMS (ZERO-GC, LOW-RAM)
  *
- * Dựng các đường liên kết nhân quả 3D (đường cong Bezier + hạt tín hiệu phát sáng nhẹ)
- * nối trực tiếp thiết bị trọng tâm với các thiết bị liên kết đang có mặt trên bàn thí nghiệm 3D.
- * - Dùng chung hình học hạt photon (shared SphereGeometry), không dùng TubeGeometry nặng hay shader đắt.
- * - Dọn sạch tài nguyên GPU ngay lập tức khi đóng chế độ mạng nhân quả.
+ * Dựng các đường liên kết nhân quả 3D phân màu theo chiều dòng chảy & phân môn:
+ * - Luồng nhận vào đĩa cân / cơ học - lưu chất đầu vào: Tím neon (#a855f7) + lõi tím sáng
+ * - Điện học & Cảm ứng điện từ: Vàng hổ phách (#facc15)
+ * - Nhiệt học: Cam sáng (#fb923c)
+ * - Quang học: Tím hồng (#e879f9)
+ * - Lưu chất chiều ra: Xanh cyan (#38bdf8)
+ * - Tác động ra mặc định (Axon): Xanh dương neon (#00bceb) / Cơ học xanh ngọc (#34d399)
+ *
+ * Tối ưu 60 FPS & RAM thấp:
+ * - Dùng chung hình học đệm (__sharedCache) cho hạt photon, vòng halo trọng tâm và vòng halo đích.
+ * - Ống dẫn 3D mảnh nhẹ (20 đốt × 6 cạnh) + lõi sáng trung tâm + 4 hạt photon nối đuôi Zero-GC.
+ * - Giải phóng sạch tài nguyên GPU ngay lập tức khi đóng chế độ mạng nhân quả.
  */
 
 import * as THREE from 'three';
 import {
-  CAUSAL_DIRECTION_META,
   type CausalEgoGraph,
+  type CausalNeighborLink,
 } from '../nghiep-vu/do-thi-nhan-qua-no-ron';
 
 const _photonPosScratch = new THREE.Vector3();
@@ -19,12 +27,135 @@ const _tgtTopScratch = new THREE.Vector3();
 const _midArcScratch = new THREE.Vector3();
 
 let sharedPhotonGeometry: THREE.SphereGeometry | null = null;
+let sharedFocalHaloGeometry: THREE.RingGeometry | null = null;
+let sharedTargetHaloGeometry: THREE.RingGeometry | null = null;
+
 function getSharedPhotonGeometry(): THREE.SphereGeometry {
   if (!sharedPhotonGeometry) {
-    sharedPhotonGeometry = new THREE.SphereGeometry(0.011, 8, 8);
+    sharedPhotonGeometry = new THREE.SphereGeometry(0.0085, 8, 8);
     sharedPhotonGeometry.userData.__sharedCache = true;
   }
   return sharedPhotonGeometry;
+}
+
+function getSharedFocalHaloGeometry(): THREE.RingGeometry {
+  if (!sharedFocalHaloGeometry) {
+    sharedFocalHaloGeometry = new THREE.RingGeometry(0.072, 0.094, 32);
+    sharedFocalHaloGeometry.rotateX(-Math.PI / 2);
+    sharedFocalHaloGeometry.userData.__sharedCache = true;
+  }
+  return sharedFocalHaloGeometry;
+}
+
+function getSharedTargetHaloGeometry(): THREE.RingGeometry {
+  if (!sharedTargetHaloGeometry) {
+    sharedTargetHaloGeometry = new THREE.RingGeometry(0.048, 0.068, 32);
+    sharedTargetHaloGeometry.rotateX(-Math.PI / 2);
+    sharedTargetHaloGeometry.userData.__sharedCache = true;
+  }
+  return sharedTargetHaloGeometry;
+}
+
+export interface SpatialBeamPalette {
+  neonColor: number;
+  coreColor: number;
+  photonColor: number;
+  isPurpleStream: boolean;
+}
+
+/**
+ * Xác định bảng màu Neon 3D theo phân môn & chiều dòng chảy nhân quả
+ * (đồng bộ chuẩn phân luồng từ ltliem89/openlab-3d).
+ */
+export function resolveSpatialBeamPalette(
+  link: CausalNeighborLink,
+  focalAssetId: string,
+): SpatialBeamPalette {
+  const lowerFocal = focalAssetId.toLowerCase();
+  const isSelectedBalance =
+    focalAssetId === 'OL3D-EQP-BAL-0001' ||
+    lowerFocal.includes('bal') ||
+    lowerFocal.includes('balance');
+  const k = link.primaryEdge.type;
+  const isIncomingToBalance = isSelectedBalance && link.direction !== 'effect';
+  const isIncomingMechFluid =
+    link.direction === 'cause' &&
+    (k === 'mechanical_support' ||
+      k === 'mechanical_hook' ||
+      k === 'mechanical_clamp' ||
+      k === 'fluid_spout' ||
+      k === 'fluid_receptacle' ||
+      k === 'submersion' ||
+      k === 'buoyancy_force');
+
+  if (isIncomingToBalance || isIncomingMechFluid) {
+    return {
+      neonColor: 0xa855f7,
+      coreColor: 0xf5d0fe,
+      photonColor: 0xc084fc,
+      isPurpleStream: true,
+    };
+  }
+  if (
+    k === 'electrical_terminal' ||
+    k === 'electrical_interlock' ||
+    k === 'electromagnetic_induction'
+  ) {
+    return {
+      neonColor: 0xfacc15,
+      coreColor: 0xfef9c3,
+      photonColor: 0xfde047,
+      isPurpleStream: false,
+    };
+  }
+  if (k === 'thermal_exchange') {
+    return {
+      neonColor: 0xfb923c,
+      coreColor: 0xffedd5,
+      photonColor: 0xfdba74,
+      isPurpleStream: false,
+    };
+  }
+  if (
+    k === 'optical_alignment' ||
+    k === 'optical_refraction' ||
+    k === 'optical_carrier' ||
+    k === 'mechanical_rail'
+  ) {
+    return {
+      neonColor: 0xe879f9,
+      coreColor: 0xfae8ff,
+      photonColor: 0xf0abfc,
+      isPurpleStream: false,
+    };
+  }
+  if (
+    k === 'fluid_spout' ||
+    k === 'fluid_receptacle' ||
+    k === 'submersion' ||
+    k === 'buoyancy_force'
+  ) {
+    return {
+      neonColor: 0x38bdf8,
+      coreColor: 0xe0f2fe,
+      photonColor: 0x7dd3fc,
+      isPurpleStream: false,
+    };
+  }
+  if (link.direction === 'effect') {
+    return {
+      neonColor: 0x00bceb,
+      coreColor: 0xe0f7ff,
+      photonColor: 0x38bdf8,
+      isPurpleStream: false,
+    };
+  }
+  return {
+    neonColor: 0x34d399,
+    coreColor: 0xd1fae5,
+    photonColor: 0x6ee7b7,
+    isPurpleStream: false,
+  };
 }
 
 export interface BuildSpatialBeamsOptions {
@@ -36,13 +167,13 @@ export interface BuildSpatialBeamsOptions {
 }
 
 /**
- * Dựng lại các tia liên kết nhân quả 3D trong không gian mô phỏng.
+ * Dựng lại các tia liên kết nhân quả 3D phân màu dòng chảy & vòng halo đích trong không gian mô phỏng.
  * Trả về số lượng tia 3D đã nối giữa các thiết bị đang có mặt trên bàn.
  */
 export function rebuildSpatialCausalBeams3D(options: BuildSpatialBeamsOptions): number {
   const { targetGroup, egoGraph, instanceObjects, benchSurfaceY, maxBeams = 10 } = options;
 
-  // Dọn sạch tia cũ (giữ nguyên sharedPhotonGeometry vì có cờ __sharedCache)
+  // Dọn sạch tia cũ (giữ nguyên hình học có cờ __sharedCache)
   while (targetGroup.children.length > 0) {
     const child = targetGroup.children[0];
     targetGroup.remove(child);
@@ -77,24 +208,25 @@ export function rebuildSpatialCausalBeams3D(options: BuildSpatialBeamsOptions): 
     focalObj.position.z,
   );
 
-  // Vòng hào quang mỏng dưới chân thiết bị trọng tâm
-  const haloGeo = new THREE.RingGeometry(0.075, 0.095, 32);
-  haloGeo.rotateX(-Math.PI / 2);
-  const haloMat = new THREE.MeshBasicMaterial({
+  // Vòng hào quang chủ đạo dưới chân thiết bị trọng tâm
+  const focalHaloMat = new THREE.MeshBasicMaterial({
     color: 0x38bdf8,
     transparent: true,
-    opacity: 0.78,
+    opacity: 0.84,
     side: THREE.DoubleSide,
     depthWrite: false,
   });
-  const haloMesh = new THREE.Mesh(haloGeo, haloMat);
-  haloMesh.name = 'neural_focal_halo';
-  haloMesh.position.set(focalObj.position.x, benchSurfaceY + 0.005, focalObj.position.z);
-  haloMesh.renderOrder = 5;
-  targetGroup.add(haloMesh);
+  const focalHaloMesh = new THREE.Mesh(getSharedFocalHaloGeometry(), focalHaloMat);
+  focalHaloMesh.name = 'neural_focal_halo';
+  focalHaloMesh.position.set(focalObj.position.x, benchSurfaceY + 0.005, focalObj.position.z);
+  focalHaloMesh.renderOrder = 5;
+  focalHaloMesh.userData = { pulsePhase: 0 };
+  targetGroup.add(focalHaloMesh);
 
   let beamCount = 0;
   const photonGeo = getSharedPhotonGeometry();
+  const targetHaloGeo = getSharedTargetHaloGeometry();
+  const focalAssetId = egoGraph.focalNode.assetId;
 
   for (let i = 0; i < egoGraph.allLinks.length && beamCount < maxBeams; i++) {
     const link = egoGraph.allLinks[i];
@@ -121,42 +253,85 @@ export function rebuildSpatialCausalBeams3D(options: BuildSpatialBeamsOptions): 
     const endPt = link.direction === 'cause' ? _srcTopScratch.clone() : _tgtTopScratch.clone();
     const curve = new THREE.QuadraticBezierCurve3(startPt, _midArcScratch.clone(), endPt);
 
-    const dirColor = CAUSAL_DIRECTION_META[link.direction].threeHex;
-    const points = curve.getPoints(24);
-    const lineGeo = new THREE.BufferGeometry().setFromPoints(points);
-    const lineMat = new THREE.LineBasicMaterial({
-      color: dirColor,
+    const palette = resolveSpatialBeamPalette(link, focalAssetId);
+
+    // 1. Ống dẫn 3D phát sáng mảnh nhẹ (20 đốt × 6 cạnh -> rõ sắc nét ở mọi góc cam, chi phí GPU cực thấp)
+    const tubeGeo = new THREE.TubeGeometry(
+      curve,
+      20,
+      palette.isPurpleStream ? 0.0023 : 0.0018,
+      6,
+      false,
+    );
+    const tubeMat = new THREE.MeshBasicMaterial({
+      color: palette.neonColor,
       transparent: true,
-      opacity: 0.88,
+      opacity: palette.isPurpleStream ? 0.86 : 0.74,
       depthWrite: false,
     });
-    const line = new THREE.Line(lineGeo, lineMat);
-    line.name = 'neural_synapse_beams';
-    line.renderOrder = 6;
-    targetGroup.add(line);
+    const tubeMesh = new THREE.Mesh(tubeGeo, tubeMat);
+    tubeMesh.name = 'neural_synapse_beams';
+    tubeMesh.renderOrder = 6;
+    tubeMesh.userData = { beamColorHex: palette.neonColor, synapseType: link.primaryEdge.type };
+    targetGroup.add(tubeMesh);
 
-    // 2 hạt photon nhẹ chạy dọc theo đường cong (tốc độ vừa phải, không tốn GPU)
-    const beadsPerBeam = 2;
+    // 2. Lõi sáng trung tâm mảnh tăng độ sắc nét trên nền phòng lab sáng/tối
+    const corePoints = curve.getPoints(20);
+    const coreGeo = new THREE.BufferGeometry().setFromPoints(corePoints);
+    const coreMat = new THREE.LineBasicMaterial({
+      color: palette.coreColor,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    });
+    const coreLine = new THREE.Line(coreGeo, coreMat);
+    coreLine.name = 'neural_synapse_core';
+    coreLine.renderOrder = 7;
+    targetGroup.add(coreLine);
+
+    // 3. Chuỗi 4 hạt photon nối đuôi chạy liên tục theo đúng chiều dòng chảy (Zero-GC)
+    const beadsPerBeam = 4;
+    const baseSpeed = 0.56 * (link.primaryEdge.signalSpeed || 1);
     for (let b = 0; b < beadsPerBeam; b++) {
       const beadMat = new THREE.MeshBasicMaterial({
-        color: dirColor,
+        color: palette.photonColor,
         transparent: true,
-        opacity: 0.95,
+        opacity: 0.96,
         depthWrite: false,
       });
       const bead = new THREE.Mesh(photonGeo, beadMat);
       bead.name = 'neural_photon_particle';
-      bead.renderOrder = 7;
+      bead.renderOrder = 8;
+      const initialProgress = (beamCount * 0.12 + b / beadsPerBeam) % 1;
       bead.userData = {
         curve,
-        progress: b / beadsPerBeam,
-        speed: 0.42 * (link.primaryEdge.signalSpeed || 1),
+        progress: initialProgress,
+        speed: baseSpeed,
         bidirectional: link.direction === 'bidirectional',
       };
-      curve.getPoint(b / beadsPerBeam, _photonPosScratch);
+      curve.getPoint(initialProgress, _photonPosScratch);
       bead.position.copy(_photonPosScratch);
       targetGroup.add(bead);
     }
+
+    // 4. Vòng Halo định vị phát sáng đồng màu ngay dưới chân từng thiết bị đích
+    const targetHaloMat = new THREE.MeshBasicMaterial({
+      color: palette.neonColor,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const targetHalo = new THREE.Mesh(targetHaloGeo, targetHaloMat);
+    targetHalo.name = 'neural_target_halo';
+    targetHalo.position.set(neighborObj.position.x, benchSurfaceY + 0.004, neighborObj.position.z);
+    targetHalo.renderOrder = 5;
+    targetHalo.userData = {
+      pulsePhase: beamCount * 0.85,
+      targetInstanceId: link.benchInstanceId,
+      haloColorHex: palette.neonColor,
+    };
+    targetGroup.add(targetHalo);
 
     beamCount += 1;
   }
@@ -166,7 +341,7 @@ export function rebuildSpatialCausalBeams3D(options: BuildSpatialBeamsOptions): 
 }
 
 /**
- * Cập nhật vị trí hạt photon chạy dọc tia 3D (Zero-GC, gọi trong vòng render chỉ khi group có con).
+ * Cập nhật vị trí hạt photon chạy dọc tia 3D & nhịp thở nhẹ của vòng halo (Zero-GC).
  */
 export function stepSpatialCausalPhotons(targetGroup: THREE.Group, dtSec: number): void {
   const clampedDt = Math.min(0.05, Math.max(0.001, dtSec));
@@ -174,7 +349,7 @@ export function stepSpatialCausalPhotons(targetGroup: THREE.Group, dtSec: number
     const ch = targetGroup.children[i];
     if (ch.name === 'neural_photon_particle' && ch.userData?.curve) {
       const curve = ch.userData.curve as THREE.QuadraticBezierCurve3;
-      const speed = (ch.userData.speed as number) || 0.45;
+      const speed = (ch.userData.speed as number) || 0.56;
       let progress = ((ch.userData.progress as number) || 0) + clampedDt * speed;
       if (progress >= 1) progress -= 1;
       ch.userData.progress = progress;
@@ -183,6 +358,11 @@ export function stepSpatialCausalPhotons(targetGroup: THREE.Group, dtSec: number
         : progress;
       curve.getPoint(t, _photonPosScratch);
       ch.position.copy(_photonPosScratch);
+    } else if (ch.name === 'neural_target_halo' || ch.name === 'neural_focal_halo') {
+      const nextPhase = ((ch.userData.pulsePhase as number) || 0) + clampedDt * 2.6;
+      ch.userData.pulsePhase = nextPhase;
+      const s = 1 + 0.06 * Math.sin(nextPhase);
+      ch.scale.set(s, 1, s);
     }
   }
 }

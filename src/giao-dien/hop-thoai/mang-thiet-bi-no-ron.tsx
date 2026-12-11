@@ -40,9 +40,12 @@ const TOTAL_SPECIMEN_COUNT = MOCK_EQUIPMENT_ASSETS.filter(
 
 export interface NeuralDeviceNetworkModalProps {
   isOpen: boolean;
+  isMinimized?: boolean;
   initialDeviceId?: string | null;
   trailNodeIds?: string[];
   onClose: () => void;
+  /** Thu nhỏ cửa sổ mạng thành nút nổi không chặn mà vẫn giữ nguyên trọng tâm & trạng thái */
+  onMinimize?: () => void;
   onSelectDevice?: (deviceId: string) => void;
   /** Lôi thiết bị ra bàn 3D nhưng vẫn giữ nguyên cửa sổ mạng để tiếp tục khám phá / lôi thêm thiết bị */
   onSpawnDeviceKeepOpen?: (assetId: string, labelVi: string) => void;
@@ -309,9 +312,11 @@ const audioFX = new ProceduralAudio();
 
 export const NeuralDeviceNetworkModal: React.FC<NeuralDeviceNetworkModalProps> = ({
   isOpen,
+  isMinimized = false,
   initialDeviceId,
   trailNodeIds,
   onClose,
+  onMinimize,
   onSelectDevice,
   onSpawnDeviceKeepOpen,
   onSwitchToSpatialMode,
@@ -322,6 +327,7 @@ export const NeuralDeviceNetworkModal: React.FC<NeuralDeviceNetworkModalProps> =
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const dropZoneRef = useRef<HTMLDivElement | null>(null);
+  const edgePopupRef = useRef<HTMLDivElement | null>(null);
   const canvasSizeRef = useRef<{ w: number; h: number }>({ w: 1000, h: 640 });
 
   const liveEquipmentCount = catalogEquipmentCount ?? TOTAL_EQUIPMENT_COUNT;
@@ -353,14 +359,51 @@ export const NeuralDeviceNetworkModal: React.FC<NeuralDeviceNetworkModalProps> =
   const [challengeScore, setChallengeScore] = useState<number>(0);
   const [challengeFeedback, setChallengeFeedback] = useState<string | null>(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(!initialDeviceId);
-  const [mapTheme, setMapTheme] = useState<'dark' | 'light' | 'transparent'>('dark');
+  const [showDetailDrawer, setShowDetailDrawer] = useState<boolean>(false);
+  const [isFullScreen, setIsFullScreen] = useState<boolean>(false);
+  const [isDraggingToScene, setIsDraggingToScene] = useState<boolean>(false);
+  const [mapTheme, setMapTheme] = useState<'dark' | 'transparent'>(() => {
+    if (typeof window === 'undefined') return 'dark';
+    try {
+      const saved = window.localStorage.getItem('openlab_neural_bg_mode_v1');
+      if (saved === 'dark' || saved === 'transparent') return saved;
+    } catch {
+      // Ignore storage read errors
+    }
+    return 'dark';
+  });
+  const handleChangeMapTheme = useCallback((nextTheme: 'dark' | 'transparent') => {
+    setMapTheme(nextTheme);
+    try {
+      window.localStorage.setItem('openlab_neural_bg_mode_v1', nextTheme);
+    } catch {
+      // Ignore storage write errors
+    }
+    audioFX.playNodeClick();
+  }, []);
   const [viewPresentation, setViewPresentation] = useState<'cosmos_canvas' | 'accessible_table'>('cosmos_canvas');
   const [selectedEdge, setSelectedEdge] = useState<NeuralSynapseEdge | null>(null);
   const [hoveredEdge, setHoveredEdge] = useState<NeuralSynapseEdge | null>(null);
   const [edgePopupPos, setEdgePopupPos] = useState<{ x: number; y: number } | null>(null);
+  const [leaderLineCoords, setLeaderLineCoords] = useState<{
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+  } | null>(null);
   const [liveInferences, setLiveInferences] = useState<ComputedCausalInference[]>(() =>
     neuralConnectionEngine.computeCausalInferences(),
   );
+  const popupDragRef = useRef<{
+    startClientX: number;
+    startClientY: number;
+    origX: number;
+    origY: number;
+  } | null>(null);
+  const selectedEdgeRef = useRef<NeuralSynapseEdge | null>(null);
+  selectedEdgeRef.current = selectedEdge;
+  const edgePopupPosRef = useRef<{ x: number; y: number } | null>(null);
+  edgePopupPosRef.current = edgePopupPos;
   const edgeClickCandidateRef = useRef<{
     edge: NeuralSynapseEdge;
     startX: number;
@@ -391,7 +434,14 @@ export const NeuralDeviceNetworkModal: React.FC<NeuralDeviceNetworkModalProps> =
         setSelectedNode(match);
         setLayoutMode('focal');
         setFocusDirectOnly(true);
+        setViewPresentation('cosmos_canvas');
         setIsSidebarOpen(false);
+        setShowDetailDrawer(false);
+        setSelectedEdge(null);
+        setEdgePopupPos(null);
+        setSelectedExperiment(null);
+        setSearchKeyword('');
+        setSelectedGrade('ALL');
         const initTrail =
           trailNodeIds && trailNodeIds.length > 0
             ? pushCausalTrail(trailNodeIds, match.id)
@@ -721,7 +771,7 @@ export const NeuralDeviceNetworkModal: React.FC<NeuralDeviceNetworkModalProps> =
 
   // Quan sát thay đổi kích thước Canvas bằng ResizeObserver thay vì gọi getBoundingClientRect() mỗi frame
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || isMinimized) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const syncSize = () => {
@@ -739,7 +789,7 @@ export const NeuralDeviceNetworkModal: React.FC<NeuralDeviceNetworkModalProps> =
     const ro = new ResizeObserver(syncSize);
     ro.observe(canvas);
     return () => ro.disconnect();
-  }, [isOpen]);
+  }, [isOpen, isMinimized, viewPresentation, mapTheme, isFullScreen]);
 
   // Xuất ảnh đồ thị PNG để chèn vào báo cáo thực hành
   const handleExportDiagramPng = () => {
@@ -777,7 +827,7 @@ export const NeuralDeviceNetworkModal: React.FC<NeuralDeviceNetworkModalProps> =
 
   // Render loop tối ưu 60 FPS (không reflow getBoundingClientRect, không shadowBlur CPU, tra cứu O(1))
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || isMinimized) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -856,31 +906,28 @@ export const NeuralDeviceNetworkModal: React.FC<NeuralDeviceNetworkModalProps> =
       if (mapTheme === 'dark') {
         ctx.fillStyle = '#060A15';
         ctx.fillRect(0, 0, w, h);
-      } else if (mapTheme === 'light') {
-        ctx.fillStyle = '#f8fafc';
-        ctx.fillRect(0, 0, w, h);
-      }
 
-      // Lưới nền nhẹ
-      ctx.save();
-      const gridSize = 48 * cam.zoom;
-      if (gridSize >= 14) {
-        const offX = ((-cam.x * cam.zoom + w / 2) % gridSize + gridSize) % gridSize;
-        const offY = ((-cam.y * cam.zoom + h / 2) % gridSize + gridSize) % gridSize;
-        ctx.strokeStyle = mapTheme === 'light' ? 'rgba(99, 102, 241, 0.10)' : 'rgba(56, 189, 248, 0.05)';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        for (let x = offX; x < w; x += gridSize) {
-          ctx.moveTo(x, 0);
-          ctx.lineTo(x, h);
+        // Lưới nền nhẹ (chỉ vẽ ở chế độ Nền đen; chế độ Không nền giữ trong suốt hoàn toàn)
+        ctx.save();
+        const gridSize = 48 * cam.zoom;
+        if (gridSize >= 14) {
+          const offX = ((-cam.x * cam.zoom + w / 2) % gridSize + gridSize) % gridSize;
+          const offY = ((-cam.y * cam.zoom + h / 2) % gridSize + gridSize) % gridSize;
+          ctx.strokeStyle = 'rgba(56, 189, 248, 0.05)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          for (let x = offX; x < w; x += gridSize) {
+            ctx.moveTo(x, 0);
+            ctx.lineTo(x, h);
+          }
+          for (let y = offY; y < h; y += gridSize) {
+            ctx.moveTo(0, y);
+            ctx.lineTo(w, y);
+          }
+          ctx.stroke();
         }
-        for (let y = offY; y < h; y += gridSize) {
-          ctx.moveTo(0, y);
-          ctx.lineTo(w, y);
-        }
-        ctx.stroke();
+        ctx.restore();
       }
-      ctx.restore();
 
       // Vòng định hướng khi ở chế độ Trọng tâm Nhân quả (Nguyên nhân trái -> Trọng tâm -> Kết quả phải)
       if (layoutMode === 'focal' && selectedNode) {
@@ -891,17 +938,47 @@ export const NeuralDeviceNetworkModal: React.FC<NeuralDeviceNetworkModalProps> =
         ctx.save();
         ctx.beginPath();
         ctx.ellipse(centerX, centerY, guideRx, guideRy, 0, 0, Math.PI * 2);
-        ctx.strokeStyle = mapTheme === 'light' ? 'rgba(14, 165, 233, 0.22)' : 'rgba(56, 189, 248, 0.14)';
+        ctx.strokeStyle =
+          mapTheme === 'transparent'
+            ? 'rgba(56, 189, 248, 0.28)'
+            : 'rgba(56, 189, 248, 0.14)';
         ctx.lineWidth = 1.25;
         ctx.setLineDash([6, 6]);
         ctx.stroke();
         ctx.setLineDash([]);
-        ctx.font = `600 11px system-ui, -apple-system, sans-serif`;
+        ctx.font = `700 11px system-ui, -apple-system, sans-serif`;
         ctx.textAlign = 'center';
-        ctx.fillStyle = mapTheme === 'light' ? 'rgba(126, 34, 206, 0.72)' : 'rgba(192, 132, 252, 0.72)';
-        ctx.fillText('NGUYÊN NHÂN / ĐẦU VÀO →', centerX - guideRx * 0.92, centerY - guideRy - 14);
-        ctx.fillStyle = mapTheme === 'light' ? 'rgba(2, 132, 199, 0.78)' : 'rgba(56, 189, 248, 0.78)';
-        ctx.fillText('→ KẾT QUẢ / TÁC ĐỘNG', centerX + guideRx * 0.92, centerY - guideRy - 14);
+        ctx.textBaseline = 'middle';
+        const leftLabel = 'NGUYÊN NHÂN / ĐẦU VÀO →';
+        const rightLabel = '→ KẾT QUẢ / TÁC ĐỘNG';
+        const leftX = centerX - guideRx * 0.92;
+        const rightX = centerX + guideRx * 0.92;
+        const labelY = centerY - guideRy - 14;
+        if (mapTheme === 'transparent') {
+          const drawHeadingPill = (txt: string, cxPos: number, borderCol: string) => {
+            const tw = ctx.measureText(txt).width + 16;
+            const th = 20;
+            ctx.fillStyle = 'rgba(6, 10, 21, 0.86)';
+            ctx.strokeStyle = borderCol;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            if (ctx.roundRect) ctx.roundRect(cxPos - tw / 2, labelY - th / 2, tw, th, 6);
+            else ctx.rect(cxPos - tw / 2, labelY - th / 2, tw, th);
+            ctx.fill();
+            ctx.stroke();
+          };
+          drawHeadingPill(leftLabel, leftX, 'rgba(192, 132, 252, 0.45)');
+          ctx.fillStyle = '#e9d5ff';
+          ctx.fillText(leftLabel, leftX, labelY);
+          drawHeadingPill(rightLabel, rightX, 'rgba(56, 189, 248, 0.5)');
+          ctx.fillStyle = '#bae6fd';
+          ctx.fillText(rightLabel, rightX, labelY);
+        } else {
+          ctx.fillStyle = 'rgba(192, 132, 252, 0.72)';
+          ctx.fillText(leftLabel, leftX, labelY);
+          ctx.fillStyle = 'rgba(56, 189, 248, 0.78)';
+          ctx.fillText(rightLabel, rightX, labelY);
+        }
         ctx.restore();
       }
 
@@ -1185,29 +1262,28 @@ export const NeuralDeviceNetworkModal: React.FC<NeuralDeviceNetworkModalProps> =
             }
           }
 
-          if (mapTheme === 'light') {
-            ctx.fillStyle = isSelected ? '#ffffff' : 'rgba(255, 255, 255, 0.94)';
-            ctx.strokeStyle = isSelected ? '#0284c7' : isInActiveScene ? '#059669' : 'rgba(148, 163, 184, 0.75)';
-            ctx.lineWidth = isSelected || isHovered ? 1.8 : 1.1;
-          } else {
-            ctx.fillStyle = isSelected ? 'rgba(15, 23, 42, 0.98)' : 'rgba(9, 14, 28, 0.92)';
-            ctx.strokeStyle = isSelected ? '#38bdf8' : isInActiveScene ? '#10b981' : isHovered ? '#e2e8f0' : 'rgba(100, 116, 139, 0.55)';
-            ctx.lineWidth = isSelected || isHovered ? 1.6 : 1;
-          }
+          ctx.fillStyle = isSelected
+            ? 'rgba(15, 23, 42, 0.98)'
+            : mapTheme === 'transparent'
+              ? 'rgba(6, 10, 21, 0.94)'
+              : 'rgba(9, 14, 28, 0.92)';
+          ctx.strokeStyle = isSelected
+            ? '#38bdf8'
+            : isInActiveScene
+              ? '#10b981'
+              : isHovered
+                ? '#e2e8f0'
+                : mapTheme === 'transparent'
+                  ? 'rgba(148, 163, 184, 0.75)'
+                  : 'rgba(100, 116, 139, 0.55)';
+          ctx.lineWidth = isSelected || isHovered ? 1.6 : 1.1;
           ctx.beginPath();
           if (ctx.roundRect) ctx.roundRect(bx, by, bw, bh, 5);
           else ctx.rect(bx, by, bw, bh);
           ctx.fill();
           ctx.stroke();
 
-          ctx.fillStyle =
-            mapTheme === 'light'
-              ? isSelected
-                ? '#0284c7'
-                : '#0f172a'
-              : isSelected || isHovered
-                ? '#ffffff'
-                : '#e2e8f0';
+          ctx.fillStyle = isSelected || isHovered ? '#ffffff' : '#f1f5f9';
           ctx.fillText(label, bx + bw / 2, by + bh / 2);
         }
 
@@ -1239,6 +1315,7 @@ export const NeuralDeviceNetworkModal: React.FC<NeuralDeviceNetworkModalProps> =
     mapTheme,
     layoutMode,
     viewPresentation,
+    isMinimized,
   ]);
 
   // Căn giữa camera mượt mà
@@ -1364,23 +1441,202 @@ export const NeuralDeviceNetworkModal: React.FC<NeuralDeviceNetworkModalProps> =
     return clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom;
   };
 
+  const syncLeaderLine = useCallback(
+    (edgeArg?: NeuralSynapseEdge | null, posArg?: { x: number; y: number } | null) => {
+      const edge = edgeArg !== undefined ? edgeArg : selectedEdgeRef.current;
+      const pos = posArg !== undefined ? posArg : edgePopupPosRef.current;
+      const canvas = canvasRef.current;
+      if (!edge || !pos || !canvas) {
+        setLeaderLineCoords(null);
+        return;
+      }
+      const srcSim = nodeByIdMapRef.current.get(edge.source);
+      const tgtSim = nodeByIdMapRef.current.get(edge.target);
+      if (!srcSim || !tgtSim) {
+        setLeaderLineCoords(null);
+        return;
+      }
+      const cam = cameraRef.current;
+      const midWx = (srcSim.x + tgtSim.x) * 0.5;
+      const midWy = (srcSim.y + tgtSim.y) * 0.5;
+      const sx = (midWx - cam.x) * cam.zoom + canvas.width * 0.5;
+      const sy = (midWy - cam.y) * cam.zoom + canvas.height * 0.5;
+      const boxW = edgePopupRef.current?.offsetWidth ?? 330;
+      const boxH = edgePopupRef.current?.offsetHeight ?? 180;
+      const anchorX = Math.max(pos.x, Math.min(pos.x + boxW, sx));
+      const anchorY = Math.max(pos.y, Math.min(pos.y + boxH, sy));
+      setLeaderLineCoords({ x1: sx, y1: sy, x2: anchorX, y2: anchorY });
+    },
+    [],
+  );
+
+  const handlePopupPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!edgePopupPosRef.current) return;
+    e.stopPropagation();
+    popupDragRef.current = {
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origX: edgePopupPosRef.current.x,
+      origY: edgePopupPosRef.current.y,
+    };
+  };
+
+  useEffect(() => {
+    if (!isOpen || isMinimized) return;
+
+    const handleWindowPointerMove = (e: PointerEvent) => {
+      if (popupDragRef.current) {
+        const canvas = canvasRef.current;
+        const cw = canvas?.width ?? 960;
+        const ch = canvas?.height ?? 620;
+        const boxW = edgePopupRef.current?.offsetWidth ?? 330;
+        const boxH = edgePopupRef.current?.offsetHeight ?? 180;
+        const nx = Math.max(
+          8,
+          Math.min(cw - boxW - 8, popupDragRef.current.origX + (e.clientX - popupDragRef.current.startClientX)),
+        );
+        const ny = Math.max(
+          8,
+          Math.min(ch - boxH - 8, popupDragRef.current.origY + (e.clientY - popupDragRef.current.startClientY)),
+        );
+        const nextPos = { x: nx, y: ny };
+        edgePopupPosRef.current = nextPos;
+        setEdgePopupPos(nextPos);
+        syncLeaderLine(selectedEdgeRef.current, nextPos);
+        return;
+      }
+
+      const downNode = pointerDownNodeRef.current;
+      if (!downNode || !downNode.isDraggingNode) return;
+      setDraggedNodeGhost({
+        node: downNode.node,
+        x: e.clientX,
+        y: e.clientY,
+        overDropZone: true,
+      });
+      window.dispatchEvent(
+        new CustomEvent('openlab:neural-drag-preview', {
+          detail: {
+            assetId: downNode.node.assetId,
+            nodeId: downNode.node.id,
+            clientX: e.clientX,
+            clientY: e.clientY,
+            isDragging: true,
+          },
+        }),
+      );
+    };
+
+    const handleWindowPointerUp = (e: PointerEvent) => {
+      if (popupDragRef.current) {
+        popupDragRef.current = null;
+        return;
+      }
+      const downNode = pointerDownNodeRef.current;
+      if (downNode && downNode.isDraggingNode) {
+        pointerDownNodeRef.current = null;
+        isDraggingRef.current = false;
+        setDraggedNodeGhost(null);
+        setIsDraggingToScene(false);
+        window.dispatchEvent(
+          new CustomEvent('openlab:neural-drag-preview', {
+            detail: {
+              assetId: downNode.node.assetId,
+              nodeId: downNode.node.id,
+              clientX: e.clientX,
+              clientY: e.clientY,
+              isDragging: false,
+            },
+          }),
+        );
+        window.dispatchEvent(
+          new CustomEvent('openlab:neural-drag-drop', {
+            detail: {
+              assetId: downNode.node.assetId,
+              nodeId: downNode.node.id,
+              clientX: e.clientX,
+              clientY: e.clientY,
+            },
+          }),
+        );
+        audioFX.playSuccessChime();
+        setSpawnToast(`Đã đặt "${downNode.node.nameStudent}" xuống đúng vị trí trên Bàn 3D!`);
+        window.setTimeout(() => setSpawnToast(null), 2400);
+      }
+    };
+
+    window.addEventListener('pointermove', handleWindowPointerMove);
+    window.addEventListener('pointerup', handleWindowPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', handleWindowPointerMove);
+      window.removeEventListener('pointerup', handleWindowPointerUp);
+    };
+  }, [isOpen, isMinimized, syncLeaderLine]);
+
+  // Phím Escape phân tầng: Hủy kéo thả -> Đóng hộp chú thích cạnh -> Đóng ngăn chi tiết -> Đóng cửa sổ mạng
+  useEffect(() => {
+    if (!isOpen || isMinimized) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (isDraggingToScene || pointerDownNodeRef.current?.isDraggingNode) {
+        e.preventDefault();
+        pointerDownNodeRef.current = null;
+        setIsDraggingToScene(false);
+        setDraggedNodeGhost(null);
+        window.dispatchEvent(
+          new CustomEvent('openlab:neural-drag-preview', {
+            detail: { isDragging: false },
+          }),
+        );
+      } else if (selectedEdgeRef.current) {
+        e.preventDefault();
+        selectedEdgeRef.current = null;
+        setSelectedEdge(null);
+        setEdgePopupPos(null);
+        setLeaderLineCoords(null);
+        audioFX.stopSpeech();
+      } else if (showDetailDrawer) {
+        e.preventDefault();
+        setShowDetailDrawer(false);
+      } else {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, isMinimized, isDraggingToScene, showDetailDrawer, onClose]);
+
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    // Nếu đang giữ chuột trên một nút thiết bị và kéo đi >= 8px -> kích hoạt kéo lôi thiết bị ra bàn 3D thực tế!
+    // Nếu đang giữ chuột trên một nút thiết bị và kéo đi >= 10px -> kích hoạt kéo-thả 3D xuyên nền kèm vòng ngắm!
     const downNode = pointerDownNodeRef.current;
     if (downNode) {
       const distMoved = Math.hypot(e.clientX - downNode.startX, e.clientY - downNode.startY);
-      if (downNode.isDraggingNode || distMoved >= 8) {
-        downNode.isDraggingNode = true;
+      if (downNode.isDraggingNode || distMoved >= 10) {
+        if (!downNode.isDraggingNode) {
+          downNode.isDraggingNode = true;
+          setIsDraggingToScene(true);
+        }
         setDraggedNodeGhost({
           node: downNode.node,
           x: e.clientX,
           y: e.clientY,
-          overDropZone:
-            mapTheme === 'transparent' || isClientPointOverDropZone(e.clientX, e.clientY),
+          overDropZone: true,
         });
+        window.dispatchEvent(
+          new CustomEvent('openlab:neural-drag-preview', {
+            detail: {
+              assetId: downNode.node.assetId,
+              nodeId: downNode.node.id,
+              clientX: e.clientX,
+              clientY: e.clientY,
+              isDragging: true,
+            },
+          }),
+        );
         canvas.style.cursor = 'grabbing';
         return;
       }
@@ -1395,6 +1651,9 @@ export const NeuralDeviceNetworkModal: React.FC<NeuralDeviceNetworkModalProps> =
       }
       cameraRef.current.x = cameraStartRef.current.x - dx / cameraRef.current.zoom;
       cameraRef.current.y = cameraStartRef.current.y - dy / cameraRef.current.zoom;
+      if (selectedEdgeRef.current) {
+        syncLeaderLine();
+      }
       return;
     }
 
@@ -1425,41 +1684,22 @@ export const NeuralDeviceNetworkModal: React.FC<NeuralDeviceNetworkModalProps> =
     }
   };
 
-  const handlePointerUp = (e?: React.PointerEvent<HTMLCanvasElement>) => {
+  const handlePointerUp = (_e?: React.PointerEvent<HTMLCanvasElement>) => {
     const downNode = pointerDownNodeRef.current;
     const edgeCandidate = edgeClickCandidateRef.current;
+    // Nếu đang kéo xuyên nền thì để window pointerup xử lý dứt điểm (tránh rơi sự kiện khi con trỏ rời canvas)
+    if (downNode?.isDraggingNode) {
+      return;
+    }
     pointerDownNodeRef.current = null;
     edgeClickCandidateRef.current = null;
     isDraggingRef.current = false;
 
     if (downNode) {
-      if (downNode.isDraggingNode) {
-        const droppedOnZone = e ? isClientPointOverDropZone(e.clientX, e.clientY) : false;
-        setDraggedNodeGhost(null);
-        if (mapTheme === 'transparent' && e) {
-          // Chế độ nền trong suốt: thả trực tiếp xuống đúng vị trí con trỏ trên bàn 3D!
-          window.dispatchEvent(
-            new CustomEvent('openlab:neural-drag-drop', {
-              detail: {
-                assetId: downNode.node.assetId,
-                nodeId: downNode.node.id,
-                clientX: e.clientX,
-                clientY: e.clientY,
-              },
-            }),
-          );
-          audioFX.playSuccessChime();
-          setSpawnToast(`Đã thả "${downNode.node.nameStudent}" xuống đúng vị trí trên Bàn 3D!`);
-          window.setTimeout(() => setSpawnToast(null), 2600);
-        } else if (droppedOnZone) {
-          handleSpawnDeviceOut(downNode.node, false);
-        }
-        return;
-      }
-
       // Nhấp gọn lên nút thiết bị -> đóng popup dây (nếu có) & chuyển trọng tâm nhân quả liên tục!
       setSelectedEdge(null);
       setEdgePopupPos(null);
+      setLeaderLineCoords(null);
       audioFX.playNodeClick();
       if (challengeMode && selectedNode && selectedNode.id !== downNode.node.id) {
         const isConnected = NEURAL_SYNAPSE_EDGES.some(
@@ -1485,15 +1725,19 @@ export const NeuralDeviceNetworkModal: React.FC<NeuralDeviceNetworkModalProps> =
       return;
     }
 
-    // Nhấp gọn lên sợi dây liên kết nhân quả -> Mở Popup Định luật & Giọng đọc hướng dẫn!
+    // Nhấp gọn lên sợi dây liên kết nhân quả -> Mở Popup Định luật kéo tự do + Đường chỉ dẫn SVG!
     if (edgeCandidate && canvasRef.current) {
       const edge = edgeCandidate.edge;
       const cw = canvasRef.current.width || 900;
       const ch = canvasRef.current.height || 600;
       const px = Math.max(14, Math.min(cw - 350, edgeCandidate.mx - 165));
       const py = Math.max(14, Math.min(ch - 260, edgeCandidate.my - 110));
+      const nextPos = { x: px, y: py };
       setSelectedEdge(edge);
-      setEdgePopupPos({ x: px, y: py });
+      setEdgePopupPos(nextPos);
+      selectedEdgeRef.current = edge;
+      edgePopupPosRef.current = nextPos;
+      syncLeaderLine(edge, nextPos);
       const law = PHYSICAL_LAW_MAPPINGS[edge.type];
       audioFX.playSynapseGuide(edge.type, edge.studentCausal || law?.actionVerb || edge.causalRule);
     }
@@ -1504,6 +1748,25 @@ export const NeuralDeviceNetworkModal: React.FC<NeuralDeviceNetworkModalProps> =
     e.preventDefault();
     const factor = e.deltaY > 0 ? 0.9 : 1.1;
     cameraRef.current.zoom = Math.max(0.25, Math.min(3.2, cameraRef.current.zoom * factor));
+    if (selectedEdgeRef.current) {
+      syncLeaderLine();
+    }
+  };
+
+  const handleZoomIn = () => {
+    cameraRef.current.zoom = Math.min(3.2, cameraRef.current.zoom * 1.2);
+    audioFX.playNodeClick();
+    if (selectedEdgeRef.current) {
+      syncLeaderLine();
+    }
+  };
+
+  const handleZoomOut = () => {
+    cameraRef.current.zoom = Math.max(0.25, cameraRef.current.zoom / 1.2);
+    audioFX.playNodeClick();
+    if (selectedEdgeRef.current) {
+      syncLeaderLine();
+    }
   };
 
   const handleContextMenu = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -1544,14 +1807,40 @@ export const NeuralDeviceNetworkModal: React.FC<NeuralDeviceNetworkModalProps> =
     [localTrailIds],
   );
 
-  if (!isOpen) return null;
+  if (!isOpen || isMinimized) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-2 md:p-4">
-      <div className="relative w-full h-[96vh] max-w-7xl flex flex-col bg-[#080D1A]/96 border border-slate-700/80 rounded-2xl shadow-2xl overflow-hidden text-slate-200">
+    <div
+      className={`fixed inset-0 z-50 flex items-center justify-center transition-colors duration-150 ${
+        isDraggingToScene
+          ? 'bg-transparent p-0 pointer-events-none'
+          : mapTheme === 'transparent'
+            ? 'bg-transparent p-0'
+            : isFullScreen
+              ? 'bg-slate-950/90 p-0'
+              : 'bg-slate-950/75 p-2 md:p-4'
+      }`}
+    >
+      <div
+        className={`relative flex flex-col overflow-hidden text-slate-200 transition-opacity duration-150 ${
+          isDraggingToScene
+            ? 'w-full h-full bg-transparent border-transparent shadow-none opacity-0 pointer-events-none'
+            : mapTheme === 'transparent'
+              ? 'w-screen h-screen rounded-none border-0 bg-transparent shadow-none'
+              : isFullScreen
+                ? 'w-screen h-screen rounded-none border-0 bg-[#080D1A]/98 shadow-none'
+                : 'w-full h-[96vh] max-w-7xl bg-[#080D1A]/96 border border-slate-700/80 rounded-2xl shadow-2xl'
+        }`}
+      >
         
         {/* HEADER BAR (Tối giản, không dùng backdrop-blur gây giật) */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-2.5 border-b border-slate-800 bg-[#0B1222]">
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 px-5 py-2.5 border-b ${
+            mapTheme === 'transparent'
+              ? 'border-sky-400/25 bg-[#0B1222]/85'
+              : 'border-slate-800 bg-[#0B1222]'
+          }`}
+        >
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-8 h-8 rounded-lg bg-indigo-500/20 border border-indigo-500/40 flex items-center justify-center text-base shrink-0">
               🧠
@@ -1573,6 +1862,34 @@ export const NeuralDeviceNetworkModal: React.FC<NeuralDeviceNetworkModalProps> =
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            {/* Bộ chuyển đổi nền trực tiếp: Nền đen <-> Không nền (trong suốt hoàn toàn trên phòng 3D) */}
+            <div className="flex items-center p-0.5 rounded-lg bg-[#060A14] border border-slate-700/80 text-[11px]">
+              <button
+                type="button"
+                onClick={() => handleChangeMapTheme('dark')}
+                className={`px-2.5 py-1 rounded-md whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  mapTheme === 'dark'
+                    ? 'bg-slate-700 text-white font-semibold'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+                title="Hiển thị trên nền đen lưới đậm"
+              >
+                Nền đen
+              </button>
+              <button
+                type="button"
+                onClick={() => handleChangeMapTheme('transparent')}
+                className={`px-2.5 py-1 rounded-md whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  mapTheme === 'transparent'
+                    ? 'bg-sky-600 text-white font-semibold'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+                title="Chế độ Không nền — hiển thị mạng nơ-ron nổi trực tiếp trên phòng lab 3D"
+              >
+                Không nền
+              </button>
+            </div>
+
             {/* Bộ chuyển đổi 2 chế độ: Trong không gian 3D <-> Nền Mạng Nhân quả */}
             {onSwitchToSpatialMode && (
               <div className="flex items-center p-0.5 rounded-lg bg-[#060A14] border border-slate-700/80 text-[11px]">
@@ -1729,9 +2046,29 @@ export const NeuralDeviceNetworkModal: React.FC<NeuralDeviceNetworkModalProps> =
 
             <button
               type="button"
+              onClick={() => setIsFullScreen((v) => !v)}
+              className="px-2.5 h-8 rounded-lg bg-slate-900 border border-slate-700 hover:bg-slate-800 text-slate-200 flex items-center justify-center text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              title={isFullScreen ? 'Thu về cửa sổ tiêu chuẩn' : 'Mở rộng toàn màn hình'}
+            >
+              {isFullScreen ? 'Thu cửa sổ' : 'Toàn màn hình'}
+            </button>
+
+            {onMinimize && (
+              <button
+                type="button"
+                onClick={onMinimize}
+                className="px-2.5 h-8 rounded-lg bg-slate-900 border border-sky-500/45 hover:bg-sky-600/30 text-sky-200 flex items-center justify-center text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                title="Thu nhỏ xuống góc màn hình để thao tác trên bàn 3D"
+              >
+                Thu nhỏ
+              </button>
+            )}
+
+            <button
+              type="button"
               onClick={onClose}
               className="w-8 h-8 rounded-lg bg-slate-900 border border-slate-700 hover:bg-rose-600/80 hover:border-rose-500 text-slate-300 hover:text-white flex items-center justify-center transition-colors text-xs cursor-pointer shrink-0"
-              title="Đóng và quay về phòng Lab 3D"
+              title="Đóng và quay về phòng Lab 3D (Esc)"
             >
               ✕
             </button>
@@ -1740,7 +2077,13 @@ export const NeuralDeviceNetworkModal: React.FC<NeuralDeviceNetworkModalProps> =
 
         {/* THANH CHUỖI KHÁM PHÁ NHÂN QUẢ (BREADCRUMB TRAIL) */}
         {trailNodes.length > 0 && (
-          <div className="px-5 py-1.5 border-b border-slate-800/80 bg-[#090F1D] flex items-center gap-1.5 overflow-x-auto text-[11px]">
+          <div
+            className={`px-5 py-1.5 border-b flex items-center gap-1.5 overflow-x-auto text-[11px] ${
+              mapTheme === 'transparent'
+                ? 'border-sky-400/20 bg-[#090F1D]/78'
+                : 'border-slate-800/80 bg-[#090F1D]'
+            }`}
+          >
             <span className="text-slate-400 font-medium whitespace-nowrap shrink-0">
               Chuỗi đã duyệt:
             </span>
@@ -1974,7 +2317,34 @@ export const NeuralDeviceNetworkModal: React.FC<NeuralDeviceNetworkModalProps> =
               />
             )}
 
-            {/* POPUP PHÂN TÍCH ĐỊNH LUẬT & NHÂN QUẢ KHI NHẤP TRỰC TIẾP LÊN SỢI DÂY LIÊN KẾT */}
+            {/* ĐƯỜNG CHỈ DẪN ĐỘNG SVG NỐI HỘP CHÚ THÍCH VỀ TRUNG ĐIỂM DÂY SYNAPSE */}
+            {viewPresentation === 'cosmos_canvas' && selectedEdge && leaderLineCoords && (
+              <svg
+                className="absolute inset-0 w-full h-full pointer-events-none z-30"
+                aria-hidden="true"
+              >
+                <line
+                  x1={leaderLineCoords.x1}
+                  y1={leaderLineCoords.y1}
+                  x2={leaderLineCoords.x2}
+                  y2={leaderLineCoords.y2}
+                  stroke="#fbbf24"
+                  strokeWidth={2}
+                  strokeDasharray="5 4"
+                  strokeOpacity={0.9}
+                />
+                <circle
+                  cx={leaderLineCoords.x1}
+                  cy={leaderLineCoords.y1}
+                  r={4.5}
+                  fill="#fbbf24"
+                  stroke="#091122"
+                  strokeWidth={1.5}
+                />
+              </svg>
+            )}
+
+            {/* POPUP PHÂN TÍCH ĐỊNH LUẬT & NHÂN QUẢ KHI NHẤP TRỰC TIẾP LÊN SỢI DÂY LIÊN KẾT (KÉO TỰ DO) */}
             {viewPresentation === 'cosmos_canvas' && selectedEdge && edgePopupPos && (() => {
               const src = NEURAL_DEVICE_NODES.find((n) => n.id === selectedEdge.source);
               const tgt = NEURAL_DEVICE_NODES.find((n) => n.id === selectedEdge.target);
@@ -1982,15 +2352,20 @@ export const NeuralDeviceNetworkModal: React.FC<NeuralDeviceNetworkModalProps> =
               const lawMeta = PHYSICAL_LAW_MAPPINGS[selectedEdge.type];
               return (
                 <div
+                  ref={edgePopupRef}
                   style={{ left: `${edgePopupPos.x}px`, top: `${edgePopupPos.y}px` }}
                   onClick={(e) => e.stopPropagation()}
                   className="absolute z-40 w-[340px] max-w-[calc(100vw-28px)] rounded-xl bg-[#091122] border border-amber-400/70 p-3 shadow-2xl space-y-2 text-xs text-slate-100"
                 >
-                  <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-800">
+                  <div
+                    onPointerDown={handlePopupPointerDown}
+                    className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-800 cursor-grab active:cursor-grabbing select-none"
+                    title="Kéo tiêu đề này để di chuyển hộp chú thích"
+                  >
                     <span className="text-[11px] font-bold uppercase tracking-wide text-amber-300 truncate">
                       {userMode === 'student' ? sMeta?.studentName : sMeta?.name}
                     </span>
-                    <div className="flex items-center gap-1 shrink-0">
+                    <div className="flex items-center gap-1 shrink-0" onPointerDown={(e) => e.stopPropagation()}>
                       <button
                         type="button"
                         onClick={() =>
@@ -2009,10 +2384,11 @@ export const NeuralDeviceNetworkModal: React.FC<NeuralDeviceNetworkModalProps> =
                         onClick={() => {
                           setSelectedEdge(null);
                           setEdgePopupPos(null);
+                          setLeaderLineCoords(null);
                           audioFX.stopSpeech();
                         }}
                         className="w-6 h-6 rounded hover:bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
-                        title="Đóng"
+                        title="Đóng (Esc)"
                       >
                         ✕
                       </button>
@@ -2113,42 +2489,68 @@ export const NeuralDeviceNetworkModal: React.FC<NeuralDeviceNetworkModalProps> =
               </div>
             )}
 
-            {/* VÙNG THẢ KÉO THIẾT BỊ TỪ MẠNG LƯỚI RA BÀN 3D THỰC TẾ */}
-            <div
-              ref={dropZoneRef}
-              className={`absolute bottom-3 right-3 z-20 px-3.5 py-2.5 rounded-xl border-2 border-dashed transition-all text-xs max-w-[240px] ${
-                draggedNodeGhost
-                  ? draggedNodeGhost.overDropZone
-                    ? 'bg-emerald-900/90 border-emerald-400 text-emerald-100 scale-105 shadow-xl'
-                    : 'bg-sky-950/90 border-sky-400 text-sky-100 shadow-lg'
-                  : 'bg-[#0B1222]/90 border-slate-700/90 text-slate-300'
-              }`}
-            >
-              <div className="font-semibold text-[11.5px]">
-                {draggedNodeGhost?.overDropZone
-                  ? 'Thả ngay để đưa ra Bàn 3D!'
-                  : 'Kéo thiết bị vào đây để lôi ra Bàn 3D'}
-              </div>
-              <div className="text-[10px] text-slate-400 mt-0.5">
-                Hoặc nhấp chuột phải vào bất kỳ nút nào trên sơ đồ
-              </div>
-            </div>
-
-            {/* THẺ NỔI THEO CON TRỎ KHI ĐANG KÉO THIẾT BỊ TỪ MẠNG LƯỚI */}
-            {draggedNodeGhost && (
-              <div
-                style={{
-                  transform: `translate3d(${draggedNodeGhost.x + 14}px, ${draggedNodeGhost.y - 16}px, 0)`,
-                }}
-                className="fixed top-0 left-0 z-[70] pointer-events-none px-3 py-1.5 rounded-lg bg-[#0B1222]/96 border border-sky-400 text-white text-xs font-semibold shadow-2xl flex items-center gap-2"
-              >
-                <span>{draggedNodeGhost.node.glyphIcon}</span>
-                <span>{draggedNodeGhost.node.nameStudent}</span>
+            {/* THANH TÓM TẮT NHANH THIẾT BỊ TRỌNG TÂM (KHÔNG CHE BẢN ĐỒ — MỞ NGĂN CHI TIẾT THEO YÊU CẦU) */}
+            {selectedNode && selectedNodeDetails && !showDetailDrawer && viewPresentation === 'cosmos_canvas' && (
+              <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-[#091224]/95 border border-sky-400/50 shadow-2xl text-xs max-w-[92%] pointer-events-auto">
+                <span className="text-base shrink-0">{selectedNode.glyphIcon}</span>
+                <div className="min-w-0">
+                  <div className="font-semibold text-white truncate max-w-[200px]">
+                    {userMode === 'student' ? selectedNode.nameStudent : selectedNode.nameVi}
+                  </div>
+                  <div className="text-[10.5px] text-slate-400 whitespace-nowrap">
+                    {selectedNodeDetails.incoming.length} đầu vào · {selectedNodeDetails.outgoing.length} đầu ra
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowDetailDrawer(true)}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                >
+                  Chi tiết
+                </button>
+                {(onSpawnDeviceKeepOpen || onSelectDevice) && (
+                  <button
+                    type="button"
+                    onClick={() => handleSpawnDeviceOut(selectedNode, false)}
+                    className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  >
+                    + Ra bàn 3D
+                  </button>
+                )}
               </div>
             )}
 
+            {/* VÙNG THẢ KÉO THIẾT BỊ TỪ MẠNG LƯỚI RA BÀN 3D THỰC TẾ */}
+            <div
+              ref={dropZoneRef}
+              className="absolute bottom-3 right-3 z-20 px-3 py-2 rounded-xl border border-dashed border-slate-700/90 bg-[#0B1222]/90 text-slate-300 text-xs max-w-[235px]"
+            >
+              <div className="font-semibold text-[11px] text-sky-200">
+                Kéo bất kỳ nút nào để đặt thẳng lên Bàn 3D
+              </div>
+              <div className="text-[10px] text-slate-400 mt-0.5">
+                Nền tự trong suốt kèm vòng ngắm 3D · Nhấn Esc để hủy
+              </div>
+            </div>
+
             {/* THANH ĐIỀU KHIỂN DƯỚI ĐÁY */}
             <div className="absolute bottom-3 left-4 z-30 flex items-center gap-1.5 p-1 rounded-xl bg-[#0B1222]/95 border border-slate-700/80 shadow-xl text-xs pointer-events-auto">
+              <button
+                type="button"
+                onClick={handleZoomIn}
+                className="w-8 h-8 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700/60 flex items-center justify-center text-sm font-bold cursor-pointer"
+                title="Phóng to sơ đồ"
+              >
+                +
+              </button>
+              <button
+                type="button"
+                onClick={handleZoomOut}
+                className="w-8 h-8 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700/60 flex items-center justify-center text-sm font-bold cursor-pointer"
+                title="Thu nhỏ sơ đồ"
+              >
+                −
+              </button>
               <button
                 type="button"
                 onClick={handleResetCamera}
@@ -2191,27 +2593,28 @@ export const NeuralDeviceNetworkModal: React.FC<NeuralDeviceNetworkModalProps> =
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setMapTheme(prev => prev === 'dark' ? 'light' : prev === 'light' ? 'transparent' : 'dark');
-                  audioFX.playNodeClick();
-                }}
-                className="w-8 h-8 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700/60 flex items-center justify-center text-sm cursor-pointer"
-                title={`Đổi nền bản đồ (hiện tại: ${mapTheme === 'dark' ? 'Tối' : mapTheme === 'light' ? 'Sáng' : 'Trong suốt'})`}
+                onClick={() => handleChangeMapTheme(mapTheme === 'dark' ? 'transparent' : 'dark')}
+                className={`w-8 h-8 rounded-lg border flex items-center justify-center text-sm cursor-pointer transition-colors ${
+                  mapTheme === 'transparent'
+                    ? 'bg-sky-600/35 border-sky-400 text-sky-100'
+                    : 'bg-slate-900 hover:bg-slate-800 text-slate-200 border-slate-700/60'
+                }`}
+                title={`Chuyển nền (hiện tại: ${mapTheme === 'dark' ? 'Nền đen' : 'Không nền'})`}
               >
-                {mapTheme === 'dark' ? '🌙' : mapTheme === 'light' ? '☀️' : '🪟'}
+                {mapTheme === 'dark' ? '🌙' : '🪟'}
               </button>
               <button
                 type="button"
                 className="w-8 h-8 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-400 border border-slate-800 flex items-center justify-center text-xs cursor-help"
-                title={`Cuộn để Thu/Phóng · Nhấp nút để chuyển trọng tâm nhân quả · Kéo nút thả vào vùng bàn 3D để lôi ra thực tế (${NEURAL_DEVICE_NODES.length} nút · ${liveEquipmentCount + liveSpecimenCount} mục danh mục · ${NEURAL_SYNAPSE_EDGES.length} liên kết)`}
+                title={`Cuộn hoặc bấm +/- để Thu/Phóng · Nhấp nút để chuyển trọng tâm nhân quả · Kéo nút bất kỳ để đặt trực tiếp lên Bàn 3D (${NEURAL_DEVICE_NODES.length} nút · ${liveEquipmentCount + liveSpecimenCount} mục danh mục · ${NEURAL_SYNAPSE_EDGES.length} liên kết)`}
               >
                 ℹ️
               </button>
             </div>
           </div>
 
-          {/* SIDEBAR PHẢI: CHI TIẾT THIẾT BỊ NƠ-RON TRỌNG TÂM */}
-          {selectedNode && selectedNodeDetails && (
+          {/* SIDEBAR PHẢI: CHI TIẾT THIẾT BỊ NƠ-RON TRỌNG TÂM (CHỈ MỞ KHI BẤM "CHI TIẾT") */}
+          {selectedNode && selectedNodeDetails && showDetailDrawer && (
             <div className="w-[315px] flex-shrink-0 border-l border-slate-800 bg-[#0A101E] flex flex-col p-4 overflow-y-auto">
               {/* Header thiết bị */}
               <div className="flex items-start justify-between">
@@ -2229,31 +2632,28 @@ export const NeuralDeviceNetworkModal: React.FC<NeuralDeviceNetworkModalProps> =
                   </div>
                 </div>
                 <button
-                  onClick={() => setSelectedNode(null)}
-                  className="w-7 h-7 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition-colors text-xs"
+                  type="button"
+                  onClick={() => setShowDetailDrawer(false)}
+                  className="w-7 h-7 rounded-lg bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center transition-colors text-xs cursor-pointer"
+                  title="Đóng ngăn chi tiết (Esc)"
                 >
                   ✕
                 </button>
               </div>
 
               {/* Tag phân loại & lớp */}
-              <div className="flex flex-wrap items-center gap-1.5 mt-2.5">
-                <span
-                  className="text-[10px] px-2 py-0.5 rounded-md font-medium"
-                  style={{
-                    backgroundColor: `${CATEGORY_META[selectedNode.category].color}25`,
-                    color: CATEGORY_META[selectedNode.category].color
-                  }}
-                >
+              <div className="flex flex-wrap items-center gap-1.5 mt-2.5 text-[11px] text-slate-400">
+                <span style={{ color: CATEGORY_META[selectedNode.category].color }} className="font-medium">
                   {userMode === 'student' ? CATEGORY_META[selectedNode.category].studentName : CATEGORY_META[selectedNode.category].name}
                 </span>
-                <span className="text-[10px] px-2 py-0.5 rounded-md bg-slate-900 border border-slate-800 text-indigo-300 font-medium">
+                <span aria-hidden="true">·</span>
+                <span className="text-indigo-300">
                   {selectedNode.grades.map(g => g.replace('grade', 'Lớp ')).join(', ')}
                 </span>
               </div>
 
               {/* KHUNG QUY CHUẨN & NGUYÊN LÝ (CHẮT LỌC NGẮN GỌN, SÚC TÍCH) */}
-              <div className="mt-3 p-2.5 rounded-xl bg-slate-900/70 border border-cyan-500/30 backdrop-blur-md space-y-2 text-[10.5px]">
+              <div className="mt-3 p-2.5 rounded-xl bg-slate-900/95 border border-cyan-500/30 space-y-2 text-[10.5px]">
                 <div className="text-slate-200 leading-snug">
                   <span className="text-cyan-300 font-bold">🎯 Thao tác: </span>
                   <span>{selectedNode.description || 'Lắp ráp đúng trục và cắm tiếp điểm tương thích.'}</span>
@@ -2461,6 +2861,20 @@ export const NeuralDeviceNetworkModal: React.FC<NeuralDeviceNetworkModalProps> =
 
         </div>
       </div>
+
+      {/* THẺ NỔI THEO CON TRỎ KHI ĐANG KÉO THIẾT BỊ XUYÊN NỀN XUỐNG BÀN 3D */}
+      {isDraggingToScene && draggedNodeGhost && (
+        <div
+          style={{
+            transform: `translate3d(${draggedNodeGhost.x + 16}px, ${draggedNodeGhost.y - 18}px, 0)`,
+          }}
+          className="fixed top-0 left-0 z-[70] pointer-events-none px-3 py-1.5 rounded-lg bg-[#091224]/95 border border-sky-400 text-white text-xs font-semibold shadow-2xl flex items-center gap-2"
+        >
+          <span>{draggedNodeGhost.node.glyphIcon}</span>
+          <span>{draggedNodeGhost.node.nameStudent}</span>
+          <span className="text-[10px] font-normal text-sky-300">· Thả đặt bàn · Esc hủy</span>
+        </div>
+      )}
     </div>
   );
 };
